@@ -6,6 +6,10 @@ Drive a running Max 9 from the terminal: create, wire, configure and check patch
 
 Working rules for agents: `RULES.md` (the short core), then the topic file its section 8 names (`rules/`). Changes: `CHANGELOG.md`.
 
+![A patch built live, one max9cli command at a time](docs/demo/build-patch.gif)
+
+*Fifteen commands build an oscillator patch in a running Max: objects, cords, a dial, then a save. Recorded by `docs/demo/record-demo.sh`.*
+
 ## Overview
 
 max9cli provides 184 commands over the agent's 249 actions (`raw` reaches any of them by name) across two domains:

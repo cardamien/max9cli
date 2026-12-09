@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- `docs/demo/`: a GIF of a patch built live from the terminal (`build-patch.gif`) and the scripts that record it again (`record-demo.sh` films only the patcher window and adds the commands as captions; needs ffmpeg and Swift).
 - `restart`: quits Max cleanly, reopens `agent/bootstrap.maxpat` in the background and waits for the agent. Refused (exit 2) while any patcher other than bootstrap is open, since a quit drops every session's targets; `--force` skips the check. It never force-quits: exit 1 when Max does not quit within 30 s. Measured on Max 9.2.1: quit 2.6 s, relaunch to agent 6.6 s.
 
 ## [0.11.0] - 2026-12-08
