@@ -1,0 +1,86 @@
+# Changelog
+
+## [Unreleased]
+
+### Added
+- `restart`: quits Max cleanly, reopens `agent/bootstrap.maxpat` in the background and waits for the agent. Refused (exit 2) while any patcher other than bootstrap is open, since a quit drops every session's targets; `--force` skips the check. It never force-quits: exit 1 when Max does not quit within 30 s. Measured on Max 9.2.1: quit 2.6 s, relaunch to agent 6.6 s.
+
+## [0.11.0] - 2026-12-08
+
+Security fixes for the broker, the socket server and file handling; agent 0.11.0, max9cli.server 0.3.2.
+
+### Security
+- The broker (`max9cli serve`) listens on a Unix socket, `~/.max9cli/broker.sock`, instead of TCP ports 7400-7410 on 127.0.0.1. Any local process could reach the TCP port, an HTTP request from a web page included, and every JSON line it sent was forwarded to Max, where the agent can run JavaScript. The socket's folder is 0700 and the socket 0600, a connection from another user is closed before it is read (peer uid check, as in max9cli.server), and a line that is not JSON closes the connection. `serve --port` and `~/.max9cli/broker.port` are gone; the CLI finds the broker by its socket.
+- The broker matches each reply from Max to its request by `id` and drops a late reply to a request that timed out; before, that reply could be handed to the next request.
+- The CLI dials the Max socket and the broker socket only when the path is a socket owned by the current user with no group or other permission bits; a symlink or a regular file is refused.
+- max9cli.server 0.3.2: a request whose next 16,000 bytes were all UTF-8 continuation bytes made the external write past its buffer without end (heap overflow, Max hung). A chunk with no sequence start in reach is now cut at 16,000 bytes, and the loop stops at the number of atoms it allocated.
+- `external/build.sh` fetches max-sdk-base at a pinned commit and stops when the checkout is at any other commit.
+- `new-patcher` creates its file with `O_EXCL`: a dangling symlink at the path is refused instead of followed.
+- The knowledge database path reaches SQLite as an escaped `file:` URI, so `?`, `#` or `%` in the path can no longer change how the file is opened.
+- `truth` reads notes only from `MAX9CLI_REPO/knowledge/`; without `MAX9CLI_REPO` it used to search the `knowledge/` folder two levels above the binary. Its evidence line says "repo note".
+
+### Fixed
+- A session with no target, or whose target was closed (by `clp` or by hand), now gets `NO TARGET` or `TARGET CLOSED` on every command that reads or edits a patch; it used to act on the agent's own patcher in silence (`ls` listed the agent). `patcher_setattr`, `setboxattr` and the other setters now pass the protection check too.
+- Console check: the agent keeps a hidden `[console @patcherfilter]` for each targeted patcher (`console_owned` action), so an error line caught in another session's patcher no longer fails this session's command with exit 7 (3 of 3 before, 0 of 3 after). `could not get parameter hub` prints as a host-only warning. `sp`, `es`, `xs`, `ep` and the agent lock commands skip the 150 ms console wait (`sp` about 170 ms -> 12 ms).
+- `ao` fails on a refused request (exit 0 before, and `--json` printed nothing).
+- Coordinates must be numbers in `ao`, `ac`, `am`, `mo`, `cs` and `add-io` (`ao prepend note 200 220` made `[prepend 220]` at x=0). Generated varnames have no spaces. `ac`, `chain` and `am` run the object validator; `js` and `jsui` print a legacy warning.
+- `apply` updates objects already in the patcher in place (attributes, box text through `rc`, cords) instead of adding a duplicate; `remove` tolerates boxes already gone; a JSON list attribute keeps its items (`["Osc 1 Shape", "Osc 2"]` is two enum items); the saved-file check reads `parameter_enum`, compares lists item by item, flags a number saved as a symbol, and accepts a 0..127 range Max does not save; it waits for the console to be quiet before reading it.
+- `sa` saves a numeric value as a number when the attribute holds a number (`_parameter_initial 16`), and splits `jsarguments` / `args` into atoms.
+- `rt` / `rc` keep cords to boxes without a scripting name, report the cords actually restored (`lost_cords`), and refuse text that repeats the object's class (`[+ + 3.]`).
+- `set_message_text` fails on a box that is not a message; `remove_object` takes `ignore_missing`.
+- README: the Overview no longer promises JS API and LOM classes the public build does not have; `jsapi list`, `lom list`, `lom tree` were listed under names that do not exist (`jsapi-list` ...).
+- A symlink to the binary (for example one on PATH) finds `max.sock` next to the real binary: `DefaultSocketPath()` resolves symlinks, as `max9cli.conf` lookup already did. It fell back to `~/.max9cli/max.sock` and `health` exited 2.
+- Broker client: a request is re-sent on the direct socket only when the broker cannot be dialed. A broker that took the request and then dropped the connection or timed out made the CLI send it a second time (one `ao` built two objects, exit 0); it now reports the error and says the request may have run. The broker request uses the caller's timeout instead of a fixed 15 s.
+- `health` before Max's main thread has run once (server value -1) says `BUSY (main thread has not run since the server started, up N s)`, and a timeout's diagnosis says the same; it printed `last ran -0.0 s ago`.
+- `console read` and the console checks read Max.log lines up to 4 MB and report a read error; a line over 64 KB ended the read silently and hid every line after it.
+- `console read` takes the offset as optional: with none it prints the last 40 lines; `--tail N` keeps the last N (with or without an offset).
+- `help <object> --full` prints every tab's comments under a heading per tab; it printed the same tab list as `help <object>`. Tabs with no digest showed `0 comments` (a NULL digest made the row scan fail silently); they show their real count. `help <command>` (`help apply`, `help patch save`) prints that command's help when the name is not a Max object in the database.
+- `patch save-voice` reads the voice file's state before sending `save_voice`, so a file Max wrote before the reply no longer makes it wait the full 10 s; like `patch save`, it fails when the file never changes.
+- Help texts: root `max9cli --help` describes the tool (it said "knowledge database CLI"); `msg --inlet` says a temporary message box (not `[t a]`); `patch save` points to `max9cli np` for a new patch; `sk-call`/`sk-batch` say v8ui (not jsui); the no-socket error says bootstrap instead of a retired patch name.
+
+### Added
+- The database build downloads the Live Object Model reference (45 classes) from docs.cycling74.com, because Max does not install it; `lom`, `lom list` and `lom tree` work after a normal build. Canonical paths and the Parent.Child hierarchy are filled in.
+- The public database builder (`dbbuild/`) includes the v8 JS API from Max.app's code editor declarations (39 classes, 493 methods, 208 properties for Max 9.2.1), so `jsapi` works without the web reference.
+- `ls --names` (one scripting name per line), `--class C` (repeatable filter) and `--compact` (one line of JSON: name, class, text, position, cords as `[src, outlet, dst, inlet]`). On 200 objects: `--compact` 13.6 KB against 71.5 KB for `--json`, `--names` 890 bytes.
+- `max9cli --help` lists commands in seven groups (targets, build, read, messages, data, knowledge, console and system); Cobra's own `help` no longer appears beside max9cli's, and `max9cli help` with no argument prints the root help.
+
+### Changed
+- Session isolation is agent-neutral: `MAX9CLI_SESSION_ENV` (or `session_env = NAME` in a `max9cli.conf` beside the binary) names the variable an agent sets per session, and each value gets its own target (IDs prefixed `env_`). The one agent's variable that earlier versions read built in is gone: name yours instead. Session IDs from it are now prefixed `env_`, so a running agent session runs `sp` once after updating.
+- The transport face in the agent's window (`agent/transport-ui.js`) is redrawn in the cardamien look: panel ground, CD mark with its Wave, "max9cli" in lower case, turquoise play while running, vermilion stop when stopped, the state written under it; clicks only below the header. It asks max9cli.server 0.3.1 for the server state at load, so a script reload no longer shows a wrong state. Captures in `docs/design/`.
+
+### Removed
+- The Node transport (`agent/server.js`, `agent/package.json` and the `node` / `external` switch in `[p Network]`). `max9cli.server` is the only socket server.
+- The 11 `snapshot_*` agent stubs that only threw (`snap` goes through `snapshot_call`), the `fetch_test` alias; `file_open_dialog` is refused (it blocked the agent on a modal dialog).
+- `tx begin` / `tx end`: stubs that only printed a placeholder. The broker's unused parts are gone: health-monitor `Ping`/`Reconnect` and the backoff helper (never called), the never-filled transaction queues, and a Max connection field that was never set. `Broker.Stop()` now closes the connection to Max that the broker actually holds. The broker's patcher locks (`tx_begin`/`tx_end` messages) remain.
+
+### Docs
+- README lists the 37 commands its tables missed and the agent's real action count (249); obsolete rules removed (`clp` on spaced names, closing bootstrap with osascript, poly~ edits and `attr_comment` "not persisting").
+- README Installation: link the binary onto PATH (`ln -s "$PWD/max9cli" ~/.local/bin/max9cli`); the link finds `max.sock` beside the real binary.
+- README: a spec's `msgs` and object text send arbitrary Max messages, so applying someone else's spec means running their program. The broker no longer claims scope isolation (registrations are not checked against forwarded requests). Installation names its prerequisites, says when the quarantine flag needs clearing, and what to do when Max refuses the external.
+
+## [0.10.0] - 2026-11-27
+
+The limitations pass: console check, agent fingerprint, chunked and faster builds, any inlet, snapshots of the target, voice saving, cord colour, `raw`. Agent 0.10.0, max9cli.server 0.3.0. Smoke test 205/205 with Max in the background.
+
+### Added
+- `new-patcher <path.maxpat>` (`np`): writes an empty patcher in Max's own layout (about 350 bytes), opens it in `/Applications/Max.app` in the background, waits until `lp` lists it and targets it; refuses an existing file; `--no-open`, `--no-switch`. Max opens any `.maxpat` under 256 bytes in its text editor (measured: 254 and 255 bytes as text, 256 to 258 as patchers), and hand-written empty patches were under it. `smoke_test.sh`, RULES.md 1.3, the `poly-voice-simple` recipe, the `patch save` refusal and the 2026-11-09 bench helper now use it.
+- Automatic console check: every command that sends a changing action marks Max.log before it and reads it once the command ends; an error line it caused, or one that names nothing, prints as `CONSOLE ...` and exits 7. Lines naming other objects print as `console (other session?)` without failing. It waits for the log to be quiet for 150 ms (Max wrote the line 20-45 ms after the CLI had its answer, Max 9.2.1). `--no-console-check` / `MAX9CLI_CONSOLE_CHECK=0` opt out; `apply` keeps its own spec-filtered check. Measured: `msg osc nonsense` exited 0 before, 7 now; a clean `msg` takes 199 ms instead of about 55 ms.
+- `console read` reads a rotated Max.log from the start when the mark is past its end.
+- `version` prints the git commit the binary was built from (`+dirty` for uncommitted changes) and compares the running agent with `agent/dispatcher.js`: `embed_dispatcher.py --write` writes `AGENT_CODE_HASH` (sha256 of the file with the value blank, 12 hex), the new `agent_version` action returns it, `version` reports `matches the source` or `STALE`. `--check` also fails on a stale agent; `--offline` skips the agent. The `AgentVersion` constant is gone (it never contacted the agent).
+- `apply` splits a large spec into batches: up to 16 objects each (`live.*` counts 2), each object with its settings, then cords in batches of 200; error indexes are mapped back to the whole spec. A spec that fits one chunk still goes as one batch. Measured in Max 9.2.1: 200 objects and 199 cords in 14 chunks, 2 s, exit 0; the same size in one batch timed out with nothing built (2026-11-24).
+- `msg --inlet N`: reaches any inlet through a temporary message box corded to it, then removed, dirty state restored (new agent function `send_message_to_inlet`). `[t a]` was tried first: Max refuses its cord to `[+]`'s number-only right inlet. Measured: `[+ 1.]` right inlet 10, left 5, outputs 15; patch left clean with its 2 boxes and 1 cord.
+- The console check joins Max's one-word-per-line log runs (`connecting` / `outlet` / `1` ...) into one line.
+- `raw <action> ['<json params>']` sends any agent action, with the same refusal handling and console check: 39 agent actions had no CLI command. `smoke_test.sh` now calls 24 of them through `raw` (getvalueof, wind_*, max_*, buffer_*, dict_*, getattrattr, setattrdefault, attrname_forstylemap ...); 15 remain listed as unreachable (snapshot_* refused anyway, listener, jitter cell and image actions that need ids from earlier steps). Smoke test without a screen: 201 checks, 201 pass (`max-msg checkpreempt` now passes its receive name, per the refpage).
+- `patch save-voice`: inside a `poly~` or `pfft~` (after `es`), writes the voice patcher to its own file; Max reloads every voice from it, so CLI edits inside voices now last (new agent action `save_voice`; route from the probe report). Tested on `poly~ pvoice 2` and `pfft~ fvoice 1024`; refused outside a voice and for a voice with no file.
+- `snap` works on the target patcher: `list`, `save`, `restore <slot>`, `delete <slot>`, `setname`, `call <method> [args]`. SnapshotAPI snapshots the patch that holds the calling script, so the agent creates a bare `[v8]` in the target's top patcher, loads `agent/m9helper.js` into it with `compile <path>`, makes one synchronous call (answer through the Global `max9cli_helper`) and removes it. Measured: a `live.dial` at 10, `save`, set to 77, `restore 0` gave 10; the helper left no box behind. Smoke test: 205 checks, 205 pass.
+- `cord-color <src> <outlet> <dst> <inlet> r g b [a]` (alias `cc`): colours a patch cord, saved with the patch. max9cli.server 0.3.0 adds a `cordcolor` message that finds the two boxes by temporary unique scripting names in every open patcher (subpatchers included) and sets `patchlinecolor` (the probe found `jpatchline_set_color` returns -1 and a runtime `color` does not win); the agent puts the boxes' own names back. Measured: a root cord red and a subpatcher cord green, both saved as `color`; a cord that does not exist is refused. Needs a Max relaunch after the rebuild.
+### Fixed
+- Batches were O(n^2): after each add the overlap search read `.rect` off every box in the patch. During a batch it now searches a cache of plain rects built once per patcher (dropped by any op that can move or remove boxes). Measured in Max 9.2.1, adds with no explicit position: 300 / 600 / 1000 objects 0.27 / 0.36 / 0.43 s, against 0.23 / 2.37 / 12.98 s before (probe report 2026-11-27).
+- `lp` and `sp` saw only bootstrap: a patch opened afterwards with `open -g` was invisible, so `sp` answered `Patcher not found` and `smoke_test.sh` stopped at its probe. Cause, measured in Max 9.2.1: `Wind.next` only walks towards older windows (bootstrap is usually the oldest), and `max.frontpatcher` is null until Max has been the active application once. The agent now asks `max9cli.server` 0.2.0 for every patcher window (`patchers` message, read in C with Max in the background) and keeps the walk as the fallback for the `node` transport. Smoke test: 177 checks, 176 pass, 0 fail (the one console error is its own `max-msg checkpreempt` line).
+- `smoke_test.sh` opens its probe with `/Applications/Max.app` by path.
+
+### Docs
+- README Limitations: undo has no headless route and the max9cli undo log was declined; LiveAPI / `live.banks` need an agent inside Live (separate project). `rules/cli-traps.md`: why `[console @patcherfilter]` does not replace `Max.log` (it misses `No such object`).
+- `rules/setup-recovery.md`: the window paragraphs rewritten from the measurements (replaces the 2026-11-25 entry that called `Wind.next` null on every window); a window titled `<name>.maxpat` is Max's text editor, listed as `(unnamed)`. RULES.md section 1.3: how to write a probe patch Max opens as a patcher.
+
+Earlier development happened in a private repository; this public history starts at 0.10.0.

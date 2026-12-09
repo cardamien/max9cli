@@ -1,0 +1,7 @@
+max9cli
+max.sock
+external/build/
+external/vendor/
+*.db
+__pycache__/
+dbbuild/cache/
