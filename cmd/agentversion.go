@@ -75,6 +75,9 @@ func agentSourcePath() string {
 	return ""
 }
 
+// agentVersionSend asks the running agent; tests replace it so no Max is needed.
+var agentVersionSend = transport.SendWithTimeout
+
 // agentVersionLines reports the running agent against the source on disk. ok is false when the
 // running agent is reachable and differs from the source (Max has not reloaded the new code).
 func agentVersionLines() (lines []string, ok bool) {
@@ -97,7 +100,7 @@ func agentVersionLines() (lines []string, ok bool) {
 			lines = append(lines, "agent source: not found ("+p+")")
 		}
 	}
-	resp, err := transport.SendWithTimeout(socketPath(), sessionID(), "agent_version", nil, 2*time.Second)
+	resp, err := agentVersionSend(socketPath(), sessionID(), "agent_version", nil, 2*time.Second)
 	if err != nil {
 		lines = append(lines, "running agent: not reached ("+firstLine(err.Error())+")")
 		return lines, ok

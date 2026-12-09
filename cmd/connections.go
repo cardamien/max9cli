@@ -11,7 +11,7 @@ var connectCmd = &cobra.Command{
 	Use:     "connect <src> <outlet> <dst> <inlet>",
 	Aliases: []string{"co"},
 	Short:   "Wire two objects",
-	Args:    cobra.ExactArgs(4),
+	Args:    cobra.MatchAll(cobra.ExactArgs(4), portArgs(1, 3)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		resp, err := sendPatch("connect_objects", map[string]any{
 			"src_varname": args[0],
@@ -34,7 +34,7 @@ var disconnectCmd = &cobra.Command{
 	Use:     "disconnect <src> <outlet> <dst> <inlet>",
 	Aliases: []string{"dc"},
 	Short:   "Remove a patchcord",
-	Args:    cobra.ExactArgs(4),
+	Args:    cobra.MatchAll(cobra.ExactArgs(4), portArgs(1, 3)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		resp, err := sendPatch("disconnect_objects", map[string]any{
 			"src_varname": args[0],

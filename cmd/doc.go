@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/Cardamien/max9cli/db"
@@ -32,9 +33,13 @@ var docCmd = &cobra.Command{
 		}
 		defer conn.Close()
 
+		if docSection != "" && !slices.Contains(format.ObjectSections, docSection) {
+			return fmt.Errorf("invalid argument %q for --section: use one of %s", docSection, strings.Join(format.ObjectSections, ", "))
+		}
 		anyFound := false
+		var jsonObjs []any // --json: one object prints as itself, several as one JSON array
 		for i, name := range args {
-			if i > 0 {
+			if i > 0 && !flagJSON {
 				fmt.Println()
 			}
 			results, err := db.LookupObject(conn, name, docModule)
@@ -65,12 +70,12 @@ var docCmd = &cobra.Command{
 			}
 			anyFound = true
 			for j, obj := range results {
-				if j > 0 {
+				if j > 0 && !flagJSON {
 					fmt.Println()
 				}
 				switch {
 				case flagJSON:
-					fmt.Println(format.FormatJSON(format.ScrubObject(obj)))
+					jsonObjs = append(jsonObjs, format.ScrubObject(obj))
 				case docSection != "":
 					fmt.Print(format.FormatObjectSection(obj, docSection))
 				case flagFull:
@@ -82,8 +87,14 @@ var docCmd = &cobra.Command{
 				}
 			}
 		}
+		switch {
+		case len(jsonObjs) == 1:
+			fmt.Println(format.FormatJSON(jsonObjs[0]))
+		case len(jsonObjs) > 1:
+			fmt.Println(format.FormatJSON(jsonObjs))
+		}
 		if !anyFound {
-			os.Exit(1)
+			return &exitCodeError{code: 1, msg: "no object found"}
 		}
 		return nil
 	},

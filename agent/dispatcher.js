@@ -1,8 +1,8 @@
 
 autowatch = 1; // 1
-const AGENT_VERSION = "0.11.0";
+const AGENT_VERSION = "0.12.0";
 // Fingerprint of this file, written by embed_dispatcher.py (sha256 of the file with this value blank, 12 hex).
-const AGENT_CODE_HASH = "3cd137fb83ab";
+const AGENT_CODE_HASH = "389b529b4a82";
 inlets = 1; // Receive network messages here
 outlets = 2; // For status, responses
 
@@ -69,6 +69,8 @@ function cleanup_sessions() {
             expired_sessions[id] = {patcher_name: sess.patcher.name || "(unsaved)", expired_at: now};
         }
         delete sessions[id];
+        // An unlock is per session: left here, a later client reusing the id inherited it.
+        delete unlocked_sessions[id];
     }
     for (const [id, marker] of Object.entries(expired_sessions)) {
         if (now - marker.expired_at > EXPIRED_MARKER_TTL_MS) delete expired_sessions[id];
@@ -85,6 +87,12 @@ var unlocked_sessions = {};        // session_id -> true (session-scoped unlock)
 var _agent_fp = root_patcher.filepath;
 if (_agent_fp) {
     protected_patcher_paths[String(_agent_fp)] = "max-agent";
+}
+// bootstrap.maxpat holds the agent and is transport only (RULES.md: never write into it); sp bootstrap
+// used to make it an ordinary target.
+const _bootstrap_fp = root_patcher.parentpatcher && root_patcher.parentpatcher.filepath;
+if (_bootstrap_fp && /bootstrap\.maxpat$/.test(String(_bootstrap_fp))) {
+    protected_patcher_paths[String(_bootstrap_fp)] = "bootstrap";
 }
 
 function is_patcher_protected(p) {
@@ -315,15 +323,28 @@ function safe_parse_json(str) {
 }
 
 function split_long_string(inString, maxLength) {
-    // var longString = inString.replace(/\s+/g, "");
-    var result = [];
-    for (var i = 0; i < inString.length; i += maxLength) {
-        result.push(inString.substring(i, i + maxLength));
+    // Never cut between the two halves of a surrogate pair: a lone half becomes U+FFFD on the way out, so an
+    // emoji or other non-BMP character at a chunk edge arrived corrupted.
+    const result = [];
+    let i = 0;
+    while (i < inString.length) {
+        let end = Math.min(i + maxLength, inString.length);
+        const c = inString.charCodeAt(end - 1);
+        if (end < inString.length && c >= 0xD800 && c <= 0xDBFF && end - 1 > i) end--;
+        result.push(inString.substring(i, end));
+        i = end;
     }
     return result;
 }
 
+// A batch gives each sub-operation the id "_batch_<i>". No client waits on it: a reply sent under that id was
+// serialised, pushed through max9cli.server and dropped there, once per sub-operation (twice per `ao`).
+function is_batch_id(request_id) {
+    return typeof request_id === "string" && request_id.startsWith("_batch_");
+}
+
 function send_response(request_id, result) {
+    if (is_batch_id(request_id)) return;
     var response = {request_id: request_id, results: result};
     var str = JSON.stringify(response);
     if (str.length > 8000) {
@@ -345,14 +366,12 @@ function send_error_response(request_id, message) {
     }));
 }
 
-function count_root_patcher_objects() {
-    var count = 0;
-    // Use apply (not applydeep) to only count objects in root patcher
-    root_patcher.apply(function(obj) {
-        // Skip patchlines and internal objects
-        if (obj.maxclass && obj.maxclass !== "patchline") {
-            count++;
-        }
+// Counts the boxes of the patcher being edited. It counted root_patcher, the agent's own patcher, so the
+// warning never reflected the user's patch.
+function count_current_patcher_objects() {
+    let count = 0;
+    current_patcher.apply(function(obj) {
+        if (obj.maxclass && obj.maxclass !== "patchline") count++;
     });
     return count;
 }
@@ -361,9 +380,9 @@ function check_large_patch_warning() {
     objects_added_counter++;
     if (objects_added_counter >= OBJECT_COUNT_CHECK_INTERVAL) {
         objects_added_counter = 0;
-        var count = count_root_patcher_objects();
+        var count = count_current_patcher_objects();
         if (count > LARGE_PATCH_THRESHOLD) {
-            return "WARNING: Large patch (" + count + " objects in root patcher). Consider using encapsulate() to organize into subpatchers.";
+            return "WARNING: Large patch (" + count + " objects in this patcher). Consider using encapsulate() to organize into subpatchers.";
         }
     }
     return null;
@@ -495,8 +514,12 @@ function anything() {
 
     // --- Protocol compatibility layer ---
     // Flatten params onto data (v8 handlers read flat data.* fields)
+    // The envelope (id, action, session_id, request_id) wins: a param of the same name used to replace it,
+    // so the reply went to another id or the request ran another action.
     if (data.params) {
-        Object.assign(data, data.params);
+        for (const [k, v] of Object.entries(data.params)) {
+            if (k !== "id" && k !== "action" && k !== "session_id" && k !== "request_id") data[k] = v;
+        }
     }
     // Map protocol field: id → request_id (existing handlers check data.request_id)
     if (data.id && !data.request_id) {
@@ -611,6 +634,11 @@ function anything() {
                 check_protected_patcher();
                 send_response(data.request_id, set_cord_color(data.src_varname, data.outlet_idx || 0,
                     data.dst_varname, data.inlet_idx || 0, data.color));
+                break;
+            case "set_cord_shape":
+                check_protected_patcher();
+                send_response(data.request_id, set_cord_shape(data.mode, data.src_varname, data.outlet_idx,
+                    data.dst_varname, data.inlet_idx, data.points));
                 break;
             case "save_voice":
                 send_response(data.request_id, save_voice());
@@ -1395,7 +1423,8 @@ function anything() {
                 return; // Don't send void response
         }
     } catch (e) {
-        // Error during handler execution
+        // Error during handler execution. A batch that failed half way still added boxes: keep the state.
+        save_session_state(_sess, _pstate);
         outlet(1, "response", JSON.stringify({
             id: data.id || null,
             success: false,
@@ -1417,17 +1446,22 @@ function anything() {
         }));
     }
 
-    // Save working state back to session
-    _sess.patcher = current_patcher;
-    if (current_patcher !== root_patcher) delete expired_sessions[_active_session_id];
-    _sess.stack = patcher_stack;
-    var _pstate_save = get_patcher_state(current_patcher);
-    _pstate_save.avoid_rect = avoid_rect_called;
-    _pstate_save.obj_counter = objects_added_counter;
-    _pstate_save.msp_counter = msp_objects_counter;
-    _pstate_save.last_bottom = last_bottom;
+    save_session_state(_sess, _pstate);
     // Periodic session cleanup
     if (Math.random() < 0.01) cleanup_sessions();
+}
+
+// Save the working globals back to the session. The layout counters go to the state of the patcher they were
+// loaded from (pstate): after es / xs, current_patcher is another patcher, and writing the old patcher's
+// counters into its state made the next add there start below the wrong box.
+function save_session_state(sess, pstate) {
+    sess.patcher = current_patcher;
+    if (current_patcher !== root_patcher) delete expired_sessions[_active_session_id];
+    sess.stack = patcher_stack;
+    pstate.avoid_rect = avoid_rect_called;
+    pstate.obj_counter = objects_added_counter;
+    pstate.msp_counter = msp_objects_counter;
+    pstate.last_bottom = last_bottom;
 }
 
 // Rect cache for the overlap search during a batch. Reading .rect off every box after each add made a
@@ -1513,7 +1547,7 @@ var MUTATION_ACTIONS = {
     "add_subpatcher_io": true, "recreate_with_args": true, "encapsulate": true,
     "set_object_hidden": true, "set_patch_lock_state": true,
     "patcher_setattr": true, "patcher_setattrdefault": true, "setboxattr": true, "setboxattrdefault": true,
-    "setattrdefault": true, "set_obj_property": true, "set_cord_color": true, "hiddenconnect": true,
+    "setattrdefault": true, "set_obj_property": true, "set_cord_color": true, "set_cord_shape": true, "hiddenconnect": true,
     "patcher_newobject": true, "patcher_clean": true, "assign_varnames": true,
     "patcher_bringtofront": true, "patcher_sendtoback": true
 };
@@ -1547,8 +1581,7 @@ function execute_single_action(data) {
         case "set_number":
             set_number(data.varname, data.num); return null;
         case "move_object":
-            move_object(data.request_id, data.varname || data.var_name, data.x, data.y);
-            return null;
+            return move_object(data.request_id, data.varname || data.var_name, data.x, data.y);
         case "autofit_existing":
             autofit_existing(data.varname || data.var_name); return null;
         case "create_subpatcher":
@@ -1558,9 +1591,9 @@ function execute_single_action(data) {
         case "patcher_setattr":
             patcher_setattr(data.attr_name, data.attr_value); return null;
         case "patcher_getattr":
-            patcher_getattr(data.request_id, data.attr_name); return null;
+            return patcher_getattr(data.request_id, data.attr_name);
         case "patcher_getattrnames":
-            patcher_getattrnames(data.request_id); return null;
+            return patcher_getattrnames(data.request_id);
         default:
             throw new Error("Unknown batch action: " + data.action);
     }
@@ -1961,11 +1994,8 @@ function add_object(x, y, type, args, var_name, request_id) {
             "success": false,
             "error": "OBJECT DOES NOT EXIST: '" + type + "' is not a valid Max object."
         };
-        var is_batch_ctx = request_id && (typeof request_id === "string") && request_id.indexOf("_batch_") === 0;
-        if (!is_batch_ctx) {
-            outlet(1, "response", JSON.stringify({"request_id": request_id, "results": bogus_result}));
-        }
-        // Throw so batch catches it as an error
+        // Throw only: the caller (anything() or the batch) reports it. Sending a reply here as well gave one
+        // request two replies.
         throw new Error(bogus_result.error);
     }
 
@@ -2037,7 +2067,7 @@ function add_object(x, y, type, args, var_name, request_id) {
     return result_data;
 }
 
-function run_signal_safety_for_add_object(request_id, existing_warnings) {
+function run_signal_safety_for_add_object(request_id, existing_warnings, result_data) {
     var warnings = [];
     var signal_objects = {};
     var signal_connections = [];
@@ -2056,7 +2086,8 @@ function run_signal_safety_for_add_object(request_id, existing_warnings) {
             }
             signal_objects[vn] = { maxclass: mc, varname: vn };
 
-            if (mc === "*~" || mc === "comb~") {
+            // [*~] reports maxclass "times~" (rules/object-gotchas.md): "*~" alone never matched
+            if (mc === "*~" || mc === "times~" || mc === "comb~") {
                 objects_to_check.push(vn);
             }
 
@@ -2189,54 +2220,35 @@ function autofit_object(obj, type, args) {
     obj.rect = [rect[0], rect[1], rect[0] + w, rect[1] + h];
 
     // --- Overlap check: shift right until no overlaps remain ---
-    var MIN_GAP = 15;
-    var my_y = rect[1];
-    var shifted = true;
-    var max_passes = 20;
+    const MIN_GAP = 15;
+    const my_y = rect[1];
     const cached = batch_rects();
+    const others = [];
     if (cached) {
-        let cur = [rect[0], my_y, rect[0] + w, my_y + h];
-        while (shifted && max_passes-- > 0) {
-            shifted = false;
-            for (const e of cached) {
-                const o = e.r;
-                if (e.obj !== obj && cur[1] < o[3] && cur[3] > o[1] &&
-                    cur[0] < (o[2] + MIN_GAP) && cur[2] > (o[0] - MIN_GAP)) {
-                    const nx = o[2] + MIN_GAP;
-                    cur = [nx, my_y, nx + w, my_y + h];
-                    shifted = true;
-                    break;
-                }
-            }
+        for (const e of cached) if (e.obj !== obj) others.push(e.r);
+    } else {
+        for (let it = current_patcher.firstobject; it; it = it.nextobject) {
+            if (it !== obj && it.rect) others.push(it.rect);
         }
-        obj.rect = cur;
-        cached.push({obj: obj, r: cur.slice()});
-        return;
     }
-    while (shifted && max_passes-- > 0) {
-        shifted = false;
-        var cur = obj.rect;
-        var my_left = cur[0];
-        var my_right = cur[2];
-        var my_top = cur[1];
-        var my_bottom = cur[3];
+    const x = first_free_x(rect[0], my_y, w, h, others, MIN_GAP);
+    const cur = [x, my_y, x + w, my_y + h];
+    obj.rect = cur;
+    if (cached) cached.push({obj: obj, r: cur.slice()});
+}
 
-        var it = current_patcher.firstobject;
-        while (it) {
-            if (it !== obj && it.rect) {
-                var other = it.rect;
-                if (my_top < other[3] && my_bottom > other[1]) {
-                    if (my_left < (other[2] + MIN_GAP) && my_right > (other[0] - MIN_GAP)) {
-                        var new_x = other[2] + MIN_GAP;
-                        obj.rect = [new_x, my_y, new_x + w, my_y + h];
-                        shifted = true;
-                        break;
-                    }
-                }
-            }
-            it = it.nextobject;
-        }
+// Smallest x >= x0 where a w x h box at row y clears every rect by gap. One sweep over the rects of that row in
+// left-edge order: a rect that overlaps the box covers every x up to its right edge plus gap, so jumping there
+// skips no free spot, and the first rect that does not overlap lies to the right of all later ones. It replaced
+// a loop that rescanned the patch after each shift, set obj.rect on every shift, and gave up after 20 shifts
+// with the box still overlapping.
+function first_free_x(x0, y, w, h, rects, gap) {
+    const row = rects.filter(o => y < o[3] && y + h > o[1]).sort((a, b) => a[0] - b[0]);
+    let x = x0;
+    for (const o of row) {
+        if (x < o[2] + gap && x + w > o[0] - gap) x = o[2] + gap;
     }
+    return x;
 }
 
 function remove_object(var_name, ignore_missing) {
@@ -2355,11 +2367,13 @@ function set_message_text(varname, new_text) {
 }
 
 function parse_message_args(message) {
-    var parts = String(message).split(/\s+/);
-    for (var i = 0; i < parts.length; i++) {
+    // Trim first: a leading space made an empty first word. A float needs a digit: "." and "-." became NaN.
+    const t = String(message).trim();
+    const parts = t === "" ? [] : t.split(/\s+/);
+    for (let i = 0; i < parts.length; i++) {
         if (/^-?\d+$/.test(parts[i])) {
             parts[i] = parseInt(parts[i], 10);
-        } else if (/^-?\d*\.\d*$/.test(parts[i])) {
+        } else if (/^-?(\d+\.\d*|\.\d+)$/.test(parts[i])) {
             parts[i] = parseFloat(parts[i]);
         }
     }
@@ -2458,16 +2472,11 @@ function create_subpatcher(x, y, name, var_name) {
 
 function enter_subpatcher(var_name) {
     var obj = current_patcher.getnamed(var_name);
-    if (!obj) {
-        post("Object not found: " + var_name + "\n");
-        return;
-    }
+    // Void actions: a post() and return made the CLI report success. Throw so anything() replies with the error.
+    if (!obj) throw new Error("Object not found: " + var_name);
 
     var subpatch = obj.subpatcher();
-    if (!subpatch) {
-        post("Object is not a subpatcher: " + var_name + "\n");
-        return;
-    }
+    if (!subpatch) throw new Error("Object is not a subpatcher: " + var_name);
 
     // Push current context onto stack
     patcher_stack.push({
@@ -2486,10 +2495,7 @@ function enter_subpatcher(var_name) {
 }
 
 function exit_subpatcher() {
-    if (patcher_stack.length == 0) {
-        post("Already at root patcher\n");
-        return;
-    }
+    if (patcher_stack.length == 0) throw new Error("Already at root patcher");
 
     var context = patcher_stack.pop();
     current_patcher = context.patcher;
@@ -2502,10 +2508,7 @@ function exit_subpatcher() {
 
 function enter_parent_patcher() {
     var parent = current_patcher.parentpatcher;
-    if (!parent) {
-        post("No parent patcher available - already at top level\n");
-        return;
-    }
+    if (!parent) throw new Error("No parent patcher available - already at top level");
 
     // Push current context onto stack so we can return with exit_subpatcher
     patcher_stack.push({
@@ -2544,11 +2547,13 @@ function set_cord_color(src, outlet_idx, dst, inlet_idx, rgba) {
     }
     const tag = "__m9c_" + Date.now() + "_";
     const old_a = a.varname, old_b = b.varname;
+    // A cord from a box to itself: one name for both ends, or the second rename hides the first.
+    const tag_d = a === b ? tag + "s" : tag + "d";
     _cordcolor_changed = null;
     try {
         a.varname = tag + "s";
-        b.varname = tag + "d";
-        srv.message("cordcolor", tag + "s", Number(outlet_idx), tag + "d", Number(inlet_idx),
+        b.varname = tag_d;
+        srv.message("cordcolor", tag + "s", Number(outlet_idx), tag_d, Number(inlet_idx),
             Number(rgba[0]), Number(rgba[1]), Number(rgba[2]), Number(rgba[3]));
     } finally {
         a.varname = old_a;
@@ -2556,6 +2561,44 @@ function set_cord_color(src, outlet_idx, dst, inlet_idx, rgba) {
     }
     if (!_cordcolor_changed) throw new Error("no cord " + src + ":" + outlet_idx + " -> " + dst + ":" + inlet_idx);
     return {success: true, changed: _cordcolor_changed};
+}
+
+// Cord shape (2026-12-09): the patcher accepts "script sendpatchline <src> <out> <dst> <in> <mode>" itself (no
+// thispatcher, no C external). Modes: lineup (Align Connections for one cord: straight segments), route (Route
+// Patch Cords: segments around boxes), clear (drop every midpoint), points (x y pairs, patch coordinates).
+// Without a source, every cord whose two boxes have scripting names is shaped; others are counted as skipped.
+function set_cord_shape(mode, src, outlet_idx, dst, inlet_idx, points) {
+    if (mode !== "lineup" && mode !== "route" && mode !== "clear" && mode !== "points") {
+        throw new Error("mode is lineup, route, clear or points");
+    }
+    const args = [];
+    if (mode === "clear") args.push("midpoints");
+    else if (mode === "points") {
+        if (!Array.isArray(points) || points.length < 2 || points.length % 2) throw new Error("points need x y pairs");
+        args.push("midpoints", ...points.map(Number));
+    } else args.push(mode);
+    let shaped = 0, skipped = 0;
+    const one = (s, o, d, i) => {
+        current_patcher.message("script", "sendpatchline", s, o, d, i, ...args);
+        shaped++;
+    };
+    if (src) {
+        const a = current_patcher.getnamed(src), b = current_patcher.getnamed(dst);
+        if (!a) throw new Error("Object not found: " + src);
+        if (!b) throw new Error("Object not found: " + dst);
+        const hit = (a.patchcords.outputs || []).some(c => c.srcoutlet === Number(outlet_idx) &&
+            c.dstobject.varname === dst && c.dstinlet === Number(inlet_idx));
+        if (!hit) throw new Error("no cord " + src + ":" + outlet_idx + " -> " + dst + ":" + inlet_idx);
+        one(src, Number(outlet_idx), dst, Number(inlet_idx));
+    } else {
+        for (let o = current_patcher.firstobject; o; o = o.nextobject) {
+            for (const c of (o.patchcords.outputs || [])) {
+                if (o.varname && c.dstobject.varname) one(o.varname, c.srcoutlet, c.dstobject.varname, c.dstinlet);
+                else skipped++;
+            }
+        }
+    }
+    return {success: true, mode: mode, shaped: shaped, skipped: skipped};
 }
 
 function server_patchers() {
@@ -2577,10 +2620,11 @@ function collect_all_patchers() {
     // Max over the user's windows on every lp/sp/clp.
     const found = [];
     const seen = new Set();
+    // Dedupe by identity (wind.assoc below gives one wrapper per patcher): a name|filepath key merged two
+    // unsaved subpatcher windows with the same name, and lp then hid one of them.
     const add = p => {
-        const key = p && p.name + "|" + p.filepath;
-        if (!p || seen.has(key)) return;
-        seen.add(key);
+        if (!p || seen.has(p)) return;
+        seen.add(p);
         found.push({
             patcher: p,
             name: p.name || "(unnamed)",
@@ -2735,8 +2779,7 @@ function get_patcher_context(request_id) {
 function add_subpatcher_io(x, y, io_type, var_name, comment) {
     // io_type should be "inlet" or "outlet" (they auto-detect signal vs message)
     if (io_type != "inlet" && io_type != "outlet") {
-        post("Invalid io_type: " + io_type + ". Use inlet or outlet (no ~ needed, they auto-detect)\n");
-        return;
+        throw new Error("Invalid io_type: " + io_type + ". Use inlet or outlet (no ~ needed, they auto-detect)");
     }
 
     var new_obj = current_patcher.newdefault(x, y, io_type);
@@ -2754,6 +2797,7 @@ function add_subpatcher_io(x, y, io_type, var_name, comment) {
 
 // Boxes that received a listing label in collect_objects; cleared again after the listing.
 let listing_temp_names = [];
+let listing_temp_set = new Set();  // the labels themselves: apply() may pass a new wrapper per pass
 
 function release_listing_names() {
     const w = current_patcher.wind;
@@ -2770,17 +2814,18 @@ function get_objects_in_patch(request_id) {
     boxes = [];
     lines = [];
     listing_temp_names = [];
+    listing_temp_set = new Set();
     listing_was_dirty = !!(current_patcher.wind && current_patcher.wind.dirty);
 
     // Use apply (not applydeep) to only get objects in current patcher, not nested
+    current_patcher.apply(label_unnamed);
     current_patcher.apply(collect_objects);
     var patcher_dict = {};
     patcher_dict["boxes"] = boxes;
     patcher_dict["lines"] = lines;
 
-    // Call add_boxtext directly to populate boxtext values
     try {
-        add_boxtext(request_id, JSON.stringify(patcher_dict, null, 0));
+        outlet(1, "response", split_long_string(JSON.stringify({"request_id": request_id, "results": patcher_dict}, null, 0), 2500));
     } finally {
         release_listing_names();
     }
@@ -2791,38 +2836,45 @@ function get_objects_in_selected(request_id) {
     boxes = [];
     lines = [];
     listing_temp_names = [];
+    listing_temp_set = new Set();
     listing_was_dirty = !!(current_patcher.wind && current_patcher.wind.dirty);
 
-    current_patcher.applyif(collect_objects, function (obj) {
-        return obj.selected;
-    });
+    const selected = function (obj) { return obj.selected; };
+    current_patcher.applyif(label_unnamed, selected);
+    current_patcher.applyif(collect_objects, selected);
     var patcher_dict = {};
     patcher_dict["boxes"] = boxes;
     patcher_dict["lines"] = lines;
 
-    // Call add_boxtext directly to populate boxtext values
     try {
-        add_boxtext(request_id, JSON.stringify(patcher_dict, null, 0));
+        outlet(1, "response", split_long_string(JSON.stringify({"request_id": request_id, "results": patcher_dict}, null, 0), 2500));
     } finally {
         release_listing_names();
     }
 }
 
+// A listing must not change the patch. An unnamed box gets the label "obj-<index>" only while the listing
+// runs, so its cords and box text resolve; release_listing_names() clears it afterwards. `avn` gives every
+// unnamed box that same name for good. Every box is labelled before any cord is read: labelling while
+// collecting left a cord to an unnamed box later in the patch with an empty destination. A label a real box
+// already has gets a suffix, or the two boxes shared one name in the listing.
+function label_unnamed(obj) {
+    if (obj.varname.substring(0, 8) == "maxmcpid") return;
+    if (!obj.varname) {
+        let name = "obj-" + obj_count;
+        for (let k = 1; current_patcher.getnamed(name); k++) name = "obj-" + obj_count + "-" + k;
+        obj.varname = name;
+        listing_temp_names.push(obj);
+        listing_temp_set.add(name);
+    }
+    obj_count += 1;
+}
+
 function collect_objects(obj) {
-    //var keys = Object.keys(obj.varname);
-    //post(typeof obj.varname + "\n");
     if (obj.varname.substring(0, 8) == "maxmcpid"){
         return;
     }
-    // A listing must not change the patch. An unnamed box gets the label "obj-<index>"
-    // only while the listing runs, so its cords and box text resolve; release_listing_names() clears it
-    // afterwards. `avn` gives every unnamed box that same name for good.
-    const unnamed = !obj.varname;
-    if (unnamed) {
-        obj.varname = "obj-" + obj_count;
-        listing_temp_names.push(obj);
-    }
-    obj_count+=1;
+    const unnamed = listing_temp_set.has(obj.varname);
 
     var outputs = obj.patchcords.outputs;
     if (outputs.length){
@@ -2833,23 +2885,15 @@ function collect_objects(obj) {
             }})
         }
     }
-    var attrnames = obj.getattrnames() || [];
-    var attr = {};
-    if (attrnames.length){
-        for (var i = 0; i < attrnames.length; i++) {
-            var name = attrnames[i];
-            var value = obj.getattr(name);
-            attr[name] = value;
-        }
-    }
+    // The box text is read here. It used to be added afterwards: the whole listing went through
+    // JSON.stringify and JSON.parse, then one getnamed() per box. A getattrnames()/getattr() loop whose result
+    // was never used also ran for every box.
     boxes.push({box:{
         maxclass: obj.maxclass,
         varname: obj.varname,
         unnamed: unnamed,
         patching_rect: obj.rect,
-        // numinlets: obj.patchcords.inputs.length,
-        // numoutputs: obj.patchcords.outputs.length,
-        // attributes: attr,
+        text: obj.boxtext
     }})
 }
 
@@ -2917,6 +2961,7 @@ function get_avoid_rect_position(request_id) {
     // Mark preflight check as done
     avoid_rect_called = true;
 
+    if (is_batch_id(request_id)) return;
     var results = {"request_id": request_id, "results": avoid_rect}
     outlet(1, "response", JSON.stringify(results, null, 1));
 }
@@ -3018,10 +3063,16 @@ function recreate_with_args(request_id, var_name, new_args) {
         inputs.push({src: c.srcobject, src_outlet: c.srcoutlet, dst_inlet: c.dstinlet});
     }
 
-    // Remove the old object
-    current_patcher.remove(obj);
+    // A [p] box holds its contents in the box itself: recreating it gave an empty subpatcher
+    // (rules/patcher-types.md). Refuse instead of losing them.
+    const sub = (typed === "p" || typed === "patcher") && obj.subpatcher ? obj.subpatcher() : null;
+    if (sub && sub.firstobject) {
+        throw new Error(`${var_name} is a subpatcher with objects inside; recreating it would empty it. `
+            + `Edit its contents, or rename it in the saved file`);
+    }
 
-    // Create new object with new args (use float formatting for sensitive objects)
+    // Create the new box before removing the old one: when the text makes no object (jbogus), the old box
+    // and its cords stay as they were. It used to be removed first and then lost.
     var new_obj;
     if (FLOAT_SENSITIVE_OBJECTS[obj_type] && new_args.length > 0) {
         var formatted_args = [];
@@ -3033,6 +3084,11 @@ function recreate_with_args(request_id, var_name, new_args) {
     } else {
         new_obj = current_patcher.newdefault(x, y, obj_type, new_args);
     }
+    if (!new_obj || new_obj.maxclass === "jbogus") {
+        if (new_obj) current_patcher.remove(new_obj);
+        throw new Error(`[${obj_type} ${new_args.join(" ")}] makes no object; ${var_name} is unchanged`);
+    }
+    current_patcher.remove(obj);
     new_obj.varname = var_name;
 
     // Handle special object types
@@ -3074,6 +3130,8 @@ function recreate_with_args(request_id, var_name, new_args) {
 
 function move_object(request_id, var_name, x, y) {
     var obj = current_patcher.getnamed(var_name);
+    // In a batch no one reads this reply: throw so the batch reports the error (it counted the step as done).
+    if (!obj && is_batch_id(request_id)) throw new Error("Object not found: " + var_name);
     if (!obj) {
         var results = {"request_id": request_id, "results": {"success": false, "error": "Object not found: " + var_name}};
         outlet(1, "response", JSON.stringify(results, null, 0));
@@ -3098,7 +3156,8 @@ function move_object(request_id, var_name, x, y) {
             "new_position": [x, y]
         }
     };
-    outlet(1, "response", JSON.stringify(results, null, 0));
+    if (!is_batch_id(request_id)) outlet(1, "response", JSON.stringify(results, null, 0));
+    return results.results;
     post("Moved " + var_name + " to [" + x + ", " + y + "]\n");
 }
 
@@ -3164,7 +3223,7 @@ function check_signal_safety(request_id) {
     var objects_to_check = [];
     for (var vn in signal_objects) {
         var obj = signal_objects[vn];
-        if (obj.maxclass === "*~" || obj.maxclass === "comb~") {
+        if (obj.maxclass === "*~" || obj.maxclass === "times~" || obj.maxclass === "comb~") {
             objects_to_check.push(vn);
         }
     }
@@ -3514,27 +3573,6 @@ function encapsulate(request_id, varnames, subpatcher_name, subpatcher_varname) 
 // ========================================
 // V8 handler functions (boxtext access):
 
-function add_boxtext(request_id, data){
-    var patcher_dict = safe_parse_json(data);
-    if (!patcher_dict) {
-        post("add_boxtext: failed to parse JSON (length=" + data.length + ")\n");
-        var result = {"request_id": request_id, "results": {"error": "Failed to parse patcher dictionary"}};
-        outlet(1, "response", JSON.stringify(result));
-        return;
-    }
-    var p = current_patcher;
-
-    patcher_dict.boxes.forEach(function (b) {
-        var obj = p.getnamed(b.box.varname);
-        if (obj) {
-            b.box["text"] = obj.boxtext;
-        }
-    });
-
-    var results = {"request_id": request_id, "results": patcher_dict}
-    outlet(1, "response", split_long_string(JSON.stringify(results, null, 0), 2500));
-}
-
 function complete_signal_safety(data_str) {
     var data = safe_parse_json(data_str);
     if (!data) return;
@@ -3554,7 +3592,7 @@ function complete_signal_safety(data_str) {
         var parts = boxtext.split(" ");
         var mc = obj.maxclass;
 
-        if (mc === "*~") {
+        if (mc === "*~" || mc === "times~") {
             // Check for gain > 1.0
             // *~ can have 0 or 1 argument (the gain multiplier)
             if (parts.length > 1) {
@@ -3831,10 +3869,7 @@ function autofit_v8(var_name) {
     var p = current_patcher;
     var obj = p.getnamed(var_name);
 
-    if (!obj) {
-        post("autofit_v8: Object not found: " + var_name + "\n");
-        return;
-    }
+    if (!obj) throw new Error("autofit_v8: Object not found: " + var_name);
 
     // Hard skip for inlets/outlets - never resize these
     var mc = obj.maxclass;
@@ -3902,9 +3937,10 @@ function getboxattr_handler(request_id, varname, attr_name) {
 function setboxattr_handler(varname, attr_name, attr_value) {
     var obj = current_patcher.getnamed(varname);
     if (!obj) throw new Error("Object not found: " + varname);
-    // Same multi-value split logic as set_object_attribute
-    if (typeof attr_value === "string" && attr_value.indexOf(" ") !== -1) {
-        var parts = attr_value.split(/\s+/);
+    // Same multi-value split logic as set_object_attribute. Trimmed: a leading or trailing space gave an empty
+    // word, which Number() reads as 0, so "1 2 " set three values.
+    if (typeof attr_value === "string" && attr_value.trim().indexOf(" ") !== -1) {
+        var parts = attr_value.trim().split(/\s+/);
         var all_numeric = true;
         for (var i = 0; i < parts.length; i++) {
             if (isNaN(Number(parts[i]))) { all_numeric = false; break; }
@@ -4040,9 +4076,12 @@ function patcher_getlogical(request_id, test_fn_body) {
     send_response(request_id, {objects: out, count: out.length});
 }
 
+// Both return their result: in a batch it is the step's result (send_response sends nothing for a batch id).
 function patcher_getattr(request_id, attr_name) {
     var val = current_patcher.getattr(attr_name);
-    send_response(request_id, {attr_name: attr_name, value: val});
+    const result = {attr_name: attr_name, value: val};
+    send_response(request_id, result);
+    return result;
 }
 
 function patcher_setattr(attr_name, value) {
@@ -4051,7 +4090,9 @@ function patcher_setattr(attr_name, value) {
 
 function patcher_getattrnames(request_id) {
     var names = current_patcher.getattrnames() || [];
-    send_response(request_id, {names: names});
+    const result = {names: names};
+    send_response(request_id, result);
+    return result;
 }
 
 function patcher_getattrattr(request_id, attr_name, attr_attr_name) {

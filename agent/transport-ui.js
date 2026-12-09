@@ -31,7 +31,6 @@ let running = 0;
 let zone = -1;                                                  // -1 none, 0 play, 1 stop, 2 mark
 const hov = [0, 0];                                             // hover easing for play, stop (0..1)
 const lg = { amp: 0, last: 0 };
-let breath = 0;                                                 // running: slow opacity breathing
 let lastTick = 0;
 const tick = new Task(frame);
 tick.interval = 33;
@@ -55,10 +54,11 @@ function logo(now) {
 function controls(w, h) {
 	const cy = HEADER + (h - HEADER) / 2;
 	const half = w / 2;
-	// play: turquoise while the server runs (agents), breathing; structure when off, warm grey on hover
+	// play: turquoise while the server runs (agents); structure when off, warm grey on hover. Static: the
+	// breathing (0.72 to 1 opacity, 30 redraws a second) kept Max at 15-20% CPU instead of 2-3% while idle.
 	const ps = 9 + hov[0] * 1.2;
 	const pcx = half / 2 + 4;
-	if (running) rgba(C.turquoise, 0.72 + 0.28 * (0.5 + 0.5 * Math.sin(breath)));
+	if (running) rgba(C.turquoise, 0.86);
 	else rgba(mix(C.structure, C.grey, hov[0]));
 	mgraphics.move_to(pcx - ps * 0.42, cy - ps / 2);
 	mgraphics.line_to(pcx + ps * 0.58, cy);
@@ -96,12 +96,11 @@ function paint() {
 	controls(w, h);
 }
 
-// one task drives the breathing, the hover easing and the mark's Wave; it stops when nothing moves
+// one task drives the hover easing and the mark's Wave; it stops when nothing moves
 function frame() {
 	const now = Date.now();
 	const dt = Math.min(0.1, lastTick ? (now - lastTick) / 1000 : 0.033);
 	lastTick = now;
-	if (running) breath += dt * 2.2;
 	for (let i = 0; i < 2; i++) {
 		const target = zone === i ? 1 : 0;
 		hov[i] += (target - hov[i]) * Math.min(1, dt * 11);
@@ -111,7 +110,7 @@ function frame() {
 	lg.amp += (lt - lg.amp) * Math.min(1, dt * (lt ? 7 : 4));
 	if (lg.amp < 0.004 && !lt) lg.amp = 0;
 	mgraphics.redraw();
-	const still = !running && hov[0] === (zone === 0 ? 1 : 0) && hov[1] === (zone === 1 ? 1 : 0) && lg.amp === 0;
+	const still = hov[0] === (zone === 0 ? 1 : 0) && hov[1] === (zone === 1 ? 1 : 0) && lg.amp === 0;
 	if (still) { tick.cancel(); lastTick = 0; }
 }
 
@@ -165,3 +164,13 @@ function askState() {
 }
 function loadbang() { askState(); }
 askState();
+
+// Box deleted: stop and free both Tasks, or the 33 ms frame task kept calling redraw on a dead box.
+function notifydeleted() {
+	tick.cancel();
+	tick.freepeer();
+	if (askTask) {
+		askTask.cancel();
+		askTask.freepeer();
+	}
+}

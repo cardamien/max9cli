@@ -173,22 +173,11 @@ func postCreateWarnings(objType string) string {
 	return ""
 }
 
-// countNonAttrArgs counts args that aren't attribute flags (@...)
+// countNonAttrArgs counts the arguments before the first attribute. Max reads every word after an @attr
+// as attribute values (@size 10 20), as apply's nonAttrArgs does; skipping one value per @attr counted
+// the rest as arguments.
 func countNonAttrArgs(args []string) int {
-	count := 0
-	skipNext := false
-	for _, a := range args {
-		if skipNext {
-			skipNext = false
-			continue
-		}
-		if strings.HasPrefix(a, "@") {
-			skipNext = true // skip @attr and its value
-			continue
-		}
-		count++
-	}
-	return count
+	return len(nonAttrArgs(args))
 }
 
 // hasFloatArg checks if any argument contains a decimal point (float intent).

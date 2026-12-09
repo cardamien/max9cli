@@ -9,8 +9,10 @@ import (
 // FuzzySuggest returns similar object names for "did you mean?" suggestions.
 // Uses prefix matching and edit-distance-like heuristic.
 func FuzzySuggest(db *sql.DB, query string, limit int) ([]string, error) {
-	// Try prefix match first
-	rows, err := db.Query("SELECT DISTINCT name FROM objects WHERE name LIKE ? LIMIT ?", query[:minInt(3, len(query))]+"%", limit*2)
+	// Try prefix match first. Cut by runes, not bytes, and escape LIKE's own % and _.
+	runes := []rune(query)
+	like := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(string(runes[:minInt(3, len(runes))]))
+	rows, err := db.Query(`SELECT DISTINCT name FROM objects WHERE name LIKE ? ESCAPE '\' LIMIT ?`, like+"%", limit*2)
 	if err != nil {
 		return nil, err
 	}
@@ -23,19 +25,25 @@ func FuzzySuggest(db *sql.DB, query string, limit int) ([]string, error) {
 	var candidates []scored
 	for rows.Next() {
 		var name string
-		rows.Scan(&name)
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
 		candidates = append(candidates, scored{name, levenshtein(strings.ToLower(query), strings.ToLower(name))})
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 
-	// Also try FTS prefix search
-	if len(query) >= 2 {
-		prefix := sanitizeFTS(query[:minInt(len(query), 5)] + "*")
+	// Also try FTS prefix search (best effort: a failed query only means fewer suggestions)
+	if prefix := sanitizeFTS(string(runes[:minInt(len(runes), 5)]) + "*"); len(runes) >= 2 && prefix != "" {
 		rows2, err := db.Query(`SELECT DISTINCT name FROM objects WHERE rowid IN (SELECT rowid FROM objects_fts WHERE objects_fts MATCH ?) LIMIT ?`, prefix, limit*2)
 		if err == nil {
 			defer rows2.Close()
 			for rows2.Next() {
 				var name string
-				rows2.Scan(&name)
+				if rows2.Scan(&name) != nil {
+					continue
+				}
 				candidates = append(candidates, scored{name, levenshtein(strings.ToLower(query), strings.ToLower(name))})
 			}
 		}
@@ -48,7 +56,9 @@ func FuzzySuggest(db *sql.DB, query string, limit int) ([]string, error) {
 			defer rows3.Close()
 			for rows3.Next() {
 				var name string
-				rows3.Scan(&name)
+				if rows3.Scan(&name) != nil {
+					continue
+				}
 				dist := levenshtein(strings.ToLower(query), strings.ToLower(name))
 				if dist <= 3 {
 					candidates = append(candidates, scored{name, dist})

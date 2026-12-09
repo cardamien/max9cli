@@ -13,6 +13,15 @@ Bootstrap is a template patcher with `max-agent.maxpat` embedded as a bpatcher. 
 
 **Which Max `open -a Max` starts.** With Ableton Live installed, `open -g -a Max <file>` can launch the Max bundled inside Live (`<Live>.app/Contents/App-Resources/Max/Max.app`) as a second process, which opens the file out of the agent's reach: `sp` answers `Patcher not found`, and `lp` lists only bootstrap. Name the app by path: `open -g -a /Applications/Max.app <file>`. Measured 2026-11-17: a Live-bundled Max started the second the script ran (its PID's start time), while `max.sock` belonged to `/Applications/Max.app`; quitting the stray one and reopening by path fixed it.
 
+### Max or Live quit unexpectedly (2026-12-09)
+
+Max and Live quit on their own more than once in one long session (Live while idle with a device loaded, Max with `bootstrap` and a device window open). Nothing in the logs named a cause; treat it as likely and plan for it.
+
+- After a quit, `max9cli version` says the agent is not reached ("the socket file exists but no server answers"). Reopen `bootstrap.maxpat`, then run `sp <name>` again: every session's target is cleared.
+- The reopened Max asks "Recover edits?" for each patcher it held. Answer No, or the dialog blocks the agent; keep the file on disk as the truth and rebuild from the last save.
+- Live asks "Live unexpectedly quit ... recover your work?": answer No for a test set. A relaunched Live needs about 40 s before `live13cli ping` answers, and an unanswered "Save changes?" dialog blocks `osascript` quit for good (it timed out).
+- Save and copy the device before any long wait, and re-run the release gate after the last restart.
+
 ## Closing patchers
 
 9. **Close when done:** `max9cli clp <name>` (name as `lp` shows it, no `.maxpat`). It refuses unsaved changes (`patch save` first, or `--discard` for throwaway patchers), refuses `bootstrap`, and leaves every session that targeted the patcher with no target: its next command fails with `TARGET CLOSED` (agent 0.11.0; also when the window was closed by hand), so `sp` again. Refusals print `success: false` and exit non-zero (also with `--json`, since the 2026-11-10 fix). Do not use the old `thispatcher` + `wclose` box recipe. Verified 2026-10-25; names with spaces close too (`clp "My Synth"`, 2026-12-02).

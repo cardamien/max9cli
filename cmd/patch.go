@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Cardamien/max9cli/transport"
+	"github.com/spf13/cobra"
 )
 
 // socketPath returns the resolved UDS socket path.
@@ -161,7 +162,8 @@ func autoVarname(objType string) string {
 	return base + "_" + transport.ShortID()
 }
 
-// parseInt parses a string to int, defaulting to 0.
+// parseInt parses a string to int, defaulting to 0. Commands check their numeric arguments first with
+// intArgs, floatArgs or portArgs, so the default is never reached from the command line.
 func parseInt(s string) int {
 	n, _ := strconv.Atoi(s)
 	return n
@@ -171,4 +173,31 @@ func parseInt(s string) int {
 func parseFloat(s string) float64 {
 	f, _ := strconv.ParseFloat(s, 64)
 	return f
+}
+
+// intArgs checks that the arguments at idx (when given) are integers: parseInt read "1.5" or "x" as 0
+// and sent it to Max.
+func intArgs(idx ...int) cobra.PositionalArgs {
+	return numArgs(idx, "an integer", func(s string) bool { _, err := strconv.Atoi(s); return err == nil })
+}
+
+// portArgs is intArgs for inlet and outlet numbers, which start at 0.
+func portArgs(idx ...int) cobra.PositionalArgs {
+	return numArgs(idx, "an inlet/outlet number (0 or more)", func(s string) bool { n, err := strconv.Atoi(s); return err == nil && n >= 0 })
+}
+
+// floatArgs checks that the arguments at idx (when given) are numbers.
+func floatArgs(idx ...int) cobra.PositionalArgs {
+	return numArgs(idx, "a number", func(s string) bool { _, err := strconv.ParseFloat(s, 64); return err == nil })
+}
+
+func numArgs(idx []int, want string, ok func(string) bool) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		for _, i := range idx {
+			if i < len(args) && !ok(args[i]) {
+				return fmt.Errorf("invalid argument %q (argument %d): want %s", args[i], i+1, want)
+			}
+		}
+		return nil
+	}
 }

@@ -1,8 +1,8 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
-	"os"
 
 	"github.com/Cardamien/max9cli/db"
 	"github.com/Cardamien/max9cli/format"
@@ -45,9 +45,10 @@ var jsapiCmd = &cobra.Command{
 
 		// Full class
 		c, err := db.LookupJSAPIClass(conn, className)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "[not found] %s\n", className)
-			os.Exit(1)
+		if errors.Is(err, db.ErrNotFound) {
+			return &exitCodeError{code: 1, msg: "[not found] " + className}
+		} else if err != nil {
+			return err
 		}
 		switch outputMode() {
 		case "json":

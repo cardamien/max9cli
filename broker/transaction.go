@@ -32,6 +32,7 @@ func NewTxManager() *TxManager {
 func (tm *TxManager) Begin(agentID, patcher string) error {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
+	tm.cleanExpiredLocked() // a lock held past the timeout by a live but stuck agent is released here
 
 	if existing, ok := tm.byAgent[agentID]; ok {
 		return fmt.Errorf("agent %s already has transaction on %s", agentID, existing)
@@ -61,6 +62,7 @@ func (tm *TxManager) End(agentID string) {
 func (tm *TxManager) IsLocked(patcher string) bool {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
+	tm.cleanExpiredLocked()
 	_, ok := tm.locks[patcher]
 	return ok
 }
@@ -68,6 +70,7 @@ func (tm *TxManager) IsLocked(patcher string) bool {
 func (tm *TxManager) Owner(patcher string) string {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
+	tm.cleanExpiredLocked()
 	lock, ok := tm.locks[patcher]
 	if !ok {
 		return ""
@@ -78,6 +81,11 @@ func (tm *TxManager) Owner(patcher string) string {
 func (tm *TxManager) CleanExpired() {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
+	tm.cleanExpiredLocked()
+}
+
+// cleanExpiredLocked releases locks older than the timeout. Callers hold tm.mu.
+func (tm *TxManager) cleanExpiredLocked() {
 	now := time.Now()
 	for patcher, lock := range tm.locks {
 		if now.Sub(lock.StartedAt) > tm.timeout {

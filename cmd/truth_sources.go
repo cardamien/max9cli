@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // truthC74 is the install's resource root (MAX9CLI_MAX_APP overrides the app).
@@ -140,7 +141,7 @@ func refpageFiles(c74 string) []string {
 // loadRefIndex maps an object name (the c74object name attribute) to its refpages.
 func loadRefIndex(c74, version string) map[string][]refEntry {
 	files := refpageFiles(c74)
-	sig := fmt.Sprintf("%s:%d", version, len(files))
+	sig := fmt.Sprintf("%s:%s:%d", c74, version, len(files)) // c74: two Max installs share one cache file
 	cache := filepath.Join(truthCacheDir(), "truth-refindex.json")
 	var cached struct {
 		Sig   string                `json:"sig"`
@@ -172,8 +173,7 @@ func loadRefIndex(c74, version string) map[string][]refEntry {
 	}
 	cached.Sig, cached.Index = sig, idx
 	if data, err := json.Marshal(cached); err == nil {
-		os.MkdirAll(filepath.Dir(cache), 0o755)
-		os.WriteFile(cache, data, 0o644)
+		writeCacheFile(cache, data)
 	}
 	return idx
 }
@@ -827,7 +827,7 @@ func loadUserguide(c74 string) []ugPage {
 		return nil
 	})
 	sort.Strings(files)
-	sig := fmt.Sprintf("%d:%d", len(files), newest)
+	sig := fmt.Sprintf("%s:%d:%d", root, len(files), newest)
 	cache := filepath.Join(truthCacheDir(), "truth-userguide.json")
 	var cached struct {
 		Sig   string   `json:"sig"`
@@ -873,10 +873,24 @@ func loadUserguide(c74 string) []ugPage {
 	}
 	cached.Sig, cached.Pages = sig, pages
 	if data, err := json.Marshal(cached); err == nil {
-		os.MkdirAll(filepath.Dir(cache), 0o755)
-		os.WriteFile(cache, data, 0o644)
+		writeCacheFile(cache, data)
 	}
 	return pages
+}
+
+// writeCacheFile writes data to a temp file and renames it over path, so a truth run in parallel never
+// reads a half-written cache. Best effort: a cache that cannot be written is rebuilt next time.
+func writeCacheFile(path string, data []byte) {
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return
+	}
+	_, werr := f.Write(data)
+	cerr := f.Close()
+	if werr != nil || cerr != nil || os.Chmod(f.Name(), 0o644) != nil || os.Rename(f.Name(), path) != nil {
+		os.Remove(f.Name())
+	}
 }
 
 type ugHit struct {
@@ -887,11 +901,17 @@ type ugHit struct {
 }
 
 var (
-	ugSkipRE = regexp.MustCompile(`translate\(|<svg|hljs|\.webp`)
 	ugMustRE = regexp.MustCompile(`not (supported|possible|allowed)|cannot|must|default|only`)
 )
 
 // userguideHits ranks userguide sentences by the summed idf of the question words they hold.
+// ugSkip reports page markup that leaked into the text. It replaced the regexp
+// `translate\(|<svg|hljs|\.webp`: the same four literals, a fraction of the time per sentence.
+func ugSkip(s string) bool {
+	return strings.Contains(s, "translate(") || strings.Contains(s, "<svg") || strings.Contains(s, "hljs") ||
+		strings.Contains(s, ".webp")
+}
+
 func userguideHits(pages []ugPage, q, obj string, k int) []ugHit {
 	var toks []string
 	seen := map[string]bool{}
@@ -909,25 +929,29 @@ func userguideHits(pages []ugPage, q, obj string, k int) []ugHit {
 	if obj != "" {
 		add(truthStem(strings.ToLower(obj)))
 	}
-	type sent struct{ path, title, s, low, prev, next string }
+	// all and skip are the page's sentences and their ugSkip result, so a hit's neighbours can be read
+	// at the end. The regex ran up to three times per sentence (as itself and as both neighbours) and every
+	// sentence built its neighbour context, though only the k hits shown use it: 89% of runTruth.
+	type sent struct {
+		path, title, s, low string
+		all                 []string
+		skip                []bool
+		i                   int
+	}
 	var sents []sent
 	for _, p := range pages {
 		all := splitSentences(p.Text, upperOr("{("))
+		skip := make([]bool, len(all))
 		for i, s := range all {
-			n := len([]rune(s))
-			if n < 25 || n > 700 || ugSkipRE.MatchString(s) {
+			skip[i] = ugSkip(s)
+		}
+		for i, s := range all {
+			n := utf8.RuneCountInString(s)
+			if n < 25 || n > 700 || skip[i] {
 				continue
 			}
 			s = strings.TrimSpace(s)
-			// The neighbours are shown with a hit: the answer is often the sentence before or after.
-			var prev, next string
-			if i > 0 && !ugSkipRE.MatchString(all[i-1]) {
-				prev = runeTail(strings.TrimSpace(all[i-1]), 240)
-			}
-			if i+1 < len(all) && !ugSkipRE.MatchString(all[i+1]) {
-				next = runeCut(strings.TrimSpace(all[i+1]), 240)
-			}
-			sents = append(sents, sent{p.Path, p.Title, s, strings.ToLower(s), prev, next})
+			sents = append(sents, sent{p.Path, p.Title, s, strings.ToLower(s), all, skip, i})
 		}
 	}
 	N := float64(max(len(sents), 1))
@@ -950,7 +974,9 @@ func userguideHits(pages []ugPage, q, obj string, k int) []ugHit {
 	}
 	lobj := strings.ToLower(obj)
 	var res []ugHit
-	for _, x := range sents {
+	var at []*sent
+	for xi := range sents {
+		x := &sents[xi]
 		var hit []string
 		for _, t := range toks {
 			if strings.Contains(x.low, t) {
@@ -971,17 +997,30 @@ func userguideHits(pages []ugPage, q, obj string, k int) []ugHit {
 		if ugMustRE.MatchString(x.low) {
 			s += 0.7
 		}
-		res = append(res, ugHit{s, x.path, x.title, x.s, x.prev, x.next})
+		res = append(res, ugHit{s, x.path, x.title, x.s, "", ""})
+		at = append(at, x)
 	}
-	sort.SliceStable(res, func(i, j int) bool { return res[i].Score > res[j].Score })
+	order := make([]int, len(res))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(i, j int) bool { return res[order[i]].Score > res[order[j]].Score })
 	var out []ugHit
 	dup := map[string]bool{}
-	for _, r := range res {
+	for _, oi := range order {
+		r, x := res[oi], at[oi]
 		key := runeCut(r.Sentence, 50)
 		if dup[key] {
 			continue
 		}
 		dup[key] = true
+		// The neighbours are shown with a hit: the answer is often the sentence before or after.
+		if x.i > 0 && !x.skip[x.i-1] {
+			r.Prev = runeTail(strings.TrimSpace(x.all[x.i-1]), 240)
+		}
+		if x.i+1 < len(x.all) && !x.skip[x.i+1] {
+			r.Next = runeCut(strings.TrimSpace(x.all[x.i+1]), 240)
+		}
 		ctx := runeCut(r.Sentence, 480)
 		if r.Prev != "" {
 			ctx = "(before) " + r.Prev + " >> " + ctx

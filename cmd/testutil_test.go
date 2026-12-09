@@ -77,6 +77,13 @@ func (f *fakeMax) send(_ string, _ string, action string, params map[string]any)
 	switch action {
 	case "batch_operations":
 		return f.batch(p), nil
+	case "get_objects_in_patch":
+		// Same shape as the agent's listing: named boxes only (the fake has no unnamed ones).
+		var boxes []any
+		for _, v := range f.names() {
+			boxes = append(boxes, map[string]any{"box": map[string]any{"varname": v, "unnamed": false, "text": f.objects[v]}})
+		}
+		return ok(map[string]any{"boxes": boxes, "lines": []any{}}), nil
 	case "get_boxtext":
 		v, _ := p["varname"].(string)
 		if _, exists := f.objects[v]; !exists {

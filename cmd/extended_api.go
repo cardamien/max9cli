@@ -134,7 +134,7 @@ var setValueOfCmd = &cobra.Command{
 	Use:   "setval <varname> <value>",
 	Short: "Set value using setvalueof() — triggers parameter notifications",
 	Long:  "Uses the JS API setvalueof() which properly triggers parameter\nnotifications, automation recording, and pattr storage.",
-	Args:  cobra.ExactArgs(2),
+	Args:  cobra.MatchAll(cobra.ExactArgs(2), floatArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		resp, err := sendPatch("setvalueof", map[string]any{
 			"varname": args[0],
@@ -177,7 +177,7 @@ var windFrontCmd = &cobra.Command{
 var windSetLocCmd = &cobra.Command{
 	Use:   "wind-setloc <left> <top> <right> <bottom>",
 	Short: "Set patcher window location",
-	Args:  cobra.ExactArgs(4),
+	Args:  cobra.MatchAll(cobra.ExactArgs(4), floatArgs(0, 1, 2, 3)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		resp, err := sendPatch("wind_setlocation", map[string]any{
 			"left": parseFloat(args[0]), "top": parseFloat(args[1]),

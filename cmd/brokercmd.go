@@ -3,9 +3,10 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
-	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/Cardamien/max9cli/broker"
 	"github.com/Cardamien/max9cli/transport"
@@ -21,11 +22,21 @@ var brokerStopCmd = &cobra.Command{
 	Use:   "stop",
 	Short: "Stop the running broker",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		home, _ := os.UserHomeDir()
-		pidFile := filepath.Join(home, ".max9cli", "broker.pid")
+		pidFile, err := brokerPIDFile()
+		if err != nil {
+			return err
+		}
 		pid := broker.ReadPID(pidFile)
 		if pid == 0 {
 			return fmt.Errorf("no broker running (no PID file)")
+		}
+		// A PID file left by a crashed broker may name a process that reused the PID: signal only
+		// while a broker answers on its socket.
+		if c, err := net.DialTimeout("unix", transport.BrokerSocketPath(), time.Second); err != nil {
+			broker.RemovePIDFile(pidFile)
+			return fmt.Errorf("no broker answers on %s (removed the PID file of process %d, not signalled)", transport.BrokerSocketPath(), pid)
+		} else {
+			c.Close()
 		}
 		if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
 			broker.CleanStalePID(pidFile)
@@ -40,8 +51,10 @@ var brokerStatusCmd = &cobra.Command{
 	Use:   "status",
 	Short: "Show broker status",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		home, _ := os.UserHomeDir()
-		pidFile := filepath.Join(home, ".max9cli", "broker.pid")
+		pidFile, err := brokerPIDFile()
+		if err != nil {
+			return err
+		}
 
 		pid := broker.ReadPID(pidFile)
 

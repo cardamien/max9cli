@@ -201,7 +201,7 @@ func parseJSONArray(s string) []map[string]any {
 }
 
 func jsonStr(m map[string]any, key string) string {
-	if v, ok := m[key]; ok {
+	if v, ok := m[key]; ok && v != nil { // JSON null is no value, not the text "<nil>"
 		if s, ok := v.(string); ok {
 			return s
 		}

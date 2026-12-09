@@ -93,28 +93,37 @@ func sendBatchChunked(ops []batchOp) (*transport.Response, int, error) {
 		r, err := sendBatch(ops, true)
 		return r, 1, err
 	}
-	completed := 1 // the preflight
-	start := 1     // original index of the chunk's first op after its preflight
+	// chunkOps adds its own preflight when the ops do not start with one: that one is no original op.
+	completed, start := 0, 0 // start: original index of the chunk's first op after its preflight
+	if ops[0].Action == "get_avoid_rect_position" {
+		completed, start = 1, 1
+	}
 	for i, ch := range chunks {
 		r, err := sendBatch(ch, true)
 		if err != nil {
 			return nil, i + 1, err
 		}
-		if !r.Success {
-			return r, i + 1, nil
-		}
 		if n := batchCompleted(r); n > 1 {
 			completed += n - 1
 		}
 		res, _ := r.Result.(map[string]any)
-		if el, _ := res["errors"].([]any); len(el) > 0 {
-			for _, e := range el {
-				if em, ok := e.(map[string]any); ok {
-					if idx, ok := em["index"].(float64); ok && idx > 0 {
-						em["index"] = idx - 1 + float64(start)
-					}
+		el, _ := res["errors"].([]any)
+		for _, e := range el {
+			if em, ok := e.(map[string]any); ok {
+				if idx, ok := em["index"].(float64); ok && idx > 0 {
+					em["index"] = idx - 1 + float64(start)
 				}
 			}
+		}
+		if !r.Success {
+			// A failed chunk reported its own count and indexes: give the caller the whole batch's.
+			merged := map[string]any{"completed": float64(completed)}
+			if len(el) > 0 {
+				merged["errors"] = el
+			}
+			return &transport.Response{ID: r.ID, Success: false, Result: merged, Errors: r.Errors}, i + 1, nil
+		}
+		if len(el) > 0 {
 			return &transport.Response{Success: true, Result: map[string]any{"completed": float64(completed), "errors": el}}, i + 1, nil
 		}
 		start += len(ch) - 1

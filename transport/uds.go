@@ -99,8 +99,11 @@ func SendWithTimeout(socketPath string, sessionID string, action string, params 
 		Params:    params,
 	}
 
-	// Send request (newline-delimited)
-	data, _ := json.Marshal(req)
+	// Send request (newline-delimited). Params from a caller may hold a value JSON cannot encode.
+	data, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("marshal: %w", err)
+	}
 	data = append(data, '\n')
 	if _, err := conn.Write(data); err != nil {
 		return nil, fmt.Errorf("send failed: %w", err)

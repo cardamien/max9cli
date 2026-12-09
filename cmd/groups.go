@@ -21,7 +21,7 @@ var commandGroups = []*cobra.Group{
 var groupRules = []struct{ group, prefixes string }{
 	{"read", "list-objects list-selected get- io text patchlines find check-signals understands patch-prop params param-"},
 	{"target", "list-patchers switch-patcher close-patcher new-patcher enter-sub exit-sub enter-parent session patch agent-"},
-	{"build", "add- apply assign-varnames autofit batch connect disconnect cord-color create-sub encapsulate hide unhide move-object recreate remove-object replace-text set- hco bring-front send-back redraw"},
+	{"build", "add- apply assign-varnames autofit batch connect disconnect cord-color cord-shape create-sub encapsulate hide unhide move-object recreate remove-object replace-text set- hco bring-front send-back redraw"},
 	{"message", "send- setval val max-msg max-info snap help-obj js-"},
 	{"data", "buf dict file- folder- global- polybuf sqlite- task- xhr jit- jmat- mg- sk- wind listen unlisten lapi"},
 	{"knowledge", "doc search guide help jsapi lom truth db"},

@@ -12,8 +12,10 @@ Then reload the agent: open -g bootstrap.maxpat again after closing it, or resta
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -27,7 +29,10 @@ d = Path(a.agent_dir)
 mp_path = d / "max-agent.maxpat"
 raw = mp_path.read_text(encoding="utf-8")
 js_path = d / "dispatcher.js"
-js = js_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+# Read bytes: read_text() turns CRLF into LF, but `max9cli version` (cmd/agentversion.go) hashes the raw bytes and
+# finds no hash line in a CRLF file. A CRLF file is rewritten with LF so both sides hash the same bytes.
+js_disk = js_path.read_bytes().decode("utf-8")
+js = js_disk.replace("\r\n", "\n")
 
 # AGENT_CODE_HASH: sha256 of dispatcher.js with the hash value blank, first 12 hex digits. `max9cli version`
 # computes the same from the file on disk and compares it with what the running agent reports.
@@ -41,8 +46,23 @@ if hm.group(2) != want:
         print(f"AGENT_CODE_HASH is stale ({hm.group(2) or 'empty'}, want {want}): run --write")
         sys.exit(1)
     js = HASH_RE.sub(r"\g<1>" + want + r"\g<3>", js, count=1)
-    js_path.write_text(js, encoding="utf-8")
-    print(f"AGENT_CODE_HASH = {want}")
+if js != js_disk and a.check:
+    print("dispatcher.js has CRLF line endings: run --write")
+    sys.exit(1)
+
+
+def write_atomic(path, text):
+    # Temp file in the same folder, then rename: an interrupted write never leaves half a file.
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix="." + path.name + ".")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        os.chmod(tmp, path.stat().st_mode & 0o777)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
 
 boxes = []
 
@@ -64,15 +84,21 @@ same = emb == js
 print(f"embedded == dispatcher.js: {same} (embedded {len(emb)} chars, dispatcher {len(js)} chars)")
 if a.check:
     sys.exit(0 if same else 1)
-if same:
+# Validate everything before writing anything: dispatcher.js used to be rewritten before the maxpat checks ran.
+new = None
+if not same:
+    pat = re.compile(r'("code"\s*:\s*)("(?:[^"\\]|\\.)*")')
+    ms = list(pat.finditer(raw))
+    if len(ms) != 1:
+        sys.exit(f'expected one "code" literal, found {len(ms)}')
+    m = ms[0]
+    new = raw[:m.start(2)] + json.dumps(js, ensure_ascii=False) + raw[m.end(2):]
+    json.loads(new)  # still valid JSON
+if js != js_disk:
+    write_atomic(js_path, js)
+    print(f"AGENT_CODE_HASH = {want}")
+if new is None:
     print("nothing to write")
     sys.exit(0)
-pat = re.compile(r'("code"\s*:\s*)("(?:[^"\\]|\\.)*")')
-ms = list(pat.finditer(raw))
-if len(ms) != 1:
-    sys.exit(f'expected one "code" literal, found {len(ms)}')
-m = ms[0]
-new = raw[:m.start(2)] + json.dumps(js, ensure_ascii=False) + raw[m.end(2):]
-json.loads(new)  # still valid JSON
-mp_path.write_text(new, encoding="utf-8")
+write_atomic(mp_path, new)
 print("written")

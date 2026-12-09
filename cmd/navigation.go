@@ -111,10 +111,9 @@ var getContextCmd = &cobra.Command{
 var navVarname string
 
 var createSubCmd = &cobra.Command{
-	Use:     "create-sub <x> <y> <name>",
-	Aliases: []string{"cs"},
-	Short:   "Create a subpatcher",
-	Args:    cobra.ExactArgs(3),
+	Use:   "create-sub <x> <y> <name>", // no alias: "cs" is cord-shape's (cobra ran cord-shape for it anyway)
+	Short: "Create a subpatcher",
+	Args:  cobra.ExactArgs(3),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		x, y, err := parseCoords(args[0], args[1])
 		if err != nil {
@@ -137,7 +136,7 @@ var ioComment string
 var addIOCmd = &cobra.Command{
 	Use:     "add-io <x> <y> <type>",
 	Aliases: []string{"aio"},
-	Short:   "Add inlet/outlet to subpatcher (type: inlet, outlet, inlet~, outlet~)",
+	Short:   "Add inlet/outlet to subpatcher (type: inlet or outlet; signal or message follows the cords)",
 	Args:    cobra.ExactArgs(3),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		x, y, err := parseCoords(args[0], args[1])

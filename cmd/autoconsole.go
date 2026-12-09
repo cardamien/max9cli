@@ -122,10 +122,10 @@ func waitConsoleQuiet(path string) {
 // finishConsoleCheck reads the console after a command that sent a changing action. It returns an
 // exit-7 error when Max logged an error the command can have caused.
 func finishConsoleCheck(w io.Writer) error {
+	defer resetConsoleCheck()
 	if !autoConsole.active {
 		return nil
 	}
-	autoConsole.active = false
 	path := autoConsolePath()
 	if autoConsole.markErr != nil {
 		fmt.Fprintf(w, "console: not checked (%v)\n", autoConsole.markErr)
@@ -170,6 +170,13 @@ func finishConsoleCheck(w io.Writer) error {
 		return &exitCodeError{code: exitConsole, msg: fmt.Sprintf("Max logged %d console error(s) after this command; it did not fully work (--no-console-check to skip)", len(ours))}
 	}
 	return nil
+}
+
+// resetConsoleCheck clears the per-command state, so a command that failed (and skipped the check) or
+// set off (apply, restart) does not leave its mark, tokens or opt-out to the next command in this process.
+func resetConsoleCheck() {
+	autoConsole.active, autoConsole.off = false, false
+	autoConsole.mark, autoConsole.markErr, autoConsole.tokens, autoConsole.since = 0, nil, nil, 0
 }
 
 // Lines Max writes with no source object that only mean the device is not running in Live: standalone Max

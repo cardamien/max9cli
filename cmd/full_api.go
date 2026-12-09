@@ -71,7 +71,7 @@ var fileWriteLineCmd = &cobra.Command{
 var fileReadStringCmd = &cobra.Command{
 	Use:   "file-readstring <file_id> <count>",
 	Short: "Read count characters from an open file",
-	Args:  cobra.ExactArgs(2),
+	Args:  cobra.MatchAll(cobra.ExactArgs(2), intArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		resp, err := sendPatch("file_readstring", map[string]any{
 			"file_id": args[0], "count": parseInt(args[1]),
@@ -205,7 +205,7 @@ var taskCreateCmd = &cobra.Command{
 	Use:   "task-create <js_function_body> [interval_ms]",
 	Short: "Create a scheduled Task from a JS function body",
 	Long:  "Creates a Task object from inline JavaScript. The function body runs in the v8 context.\nExample: max9cli task-create 'post(\"hello\")' 1000",
-	Args:  cobra.RangeArgs(1, 2),
+	Args:  cobra.MatchAll(cobra.RangeArgs(1, 2), floatArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		params := map[string]any{"fn_body": args[0]}
 		if len(args) > 1 {
@@ -222,7 +222,7 @@ var taskCreateCmd = &cobra.Command{
 var taskRepeatCmd = &cobra.Command{
 	Use:   "task-repeat <task_id> [interval_ms] [count]",
 	Short: "Start a repeating task",
-	Args:  cobra.RangeArgs(1, 3),
+	Args:  cobra.MatchAll(cobra.RangeArgs(1, 3), floatArgs(1), intArgs(2)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		params := map[string]any{"task_id": args[0]}
 		if len(args) > 1 {
@@ -317,7 +317,7 @@ var lapiPropsCmd = &cobra.Command{
 var bufCreateCmd = &cobra.Command{
 	Use:   "buf-create <name> [duration_samps] [channels]",
 	Short: "Create a buffer~",
-	Args:  cobra.RangeArgs(1, 3),
+	Args:  cobra.MatchAll(cobra.RangeArgs(1, 3), intArgs(1, 2)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		params := map[string]any{"name": args[0]}
 		if len(args) > 1 {

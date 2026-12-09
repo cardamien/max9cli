@@ -40,6 +40,7 @@ func Execute() {
 		err = finishConsoleCheck(os.Stderr)
 	}
 	if err != nil {
+		resetConsoleCheck()
 		reportError(os.Stderr, cmd, err)
 		var ec *exitCodeError
 		if errors.As(err, &ec) {

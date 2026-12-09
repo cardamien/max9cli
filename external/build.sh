@@ -7,7 +7,7 @@
 set -euo pipefail
 
 HERE=${0:A:h}
-VERSION=0.3.2
+VERSION=0.3.3
 SDK_COMMIT=c03a2922a2a8ff149165a1e2ea134e9321d6e202
 SDK_BASE=${M9C_SDK_BASE:-$HERE/vendor/max-sdk-base}
 if [[ ! -d $SDK_BASE/c74support ]]; then

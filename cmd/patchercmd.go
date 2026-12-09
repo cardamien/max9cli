@@ -56,8 +56,8 @@ func waitFileWritten(fp string, before fileSnap) bool {
 	for {
 		if st, err := os.Stat(fp); err == nil {
 			if before.ok {
-				sum, _ := fileMD5(fp)
-				if sum != before.sum || !st.ModTime().Equal(before.mod) {
+				// Max may be rewriting the file: an unreadable file is not yet a changed one
+				if sum, err := fileMD5(fp); err == nil && (sum != before.sum || !st.ModTime().Equal(before.mod)) {
 					return true
 				}
 			} else if !st.ModTime().Before(before.start) {
@@ -105,7 +105,12 @@ var patchSaveCmd = &cobra.Command{
 		if cur == "(unsaved)" {
 			return fmt.Errorf("refused: the current patcher has no file, and saving it would open a blocking Save panel; create a file-backed patcher with max9cli np <path>.maxpat and build there")
 		}
-		if len(args) > 0 && (cur == "" || filepath.Clean(diskPath(cur)) != filepath.Clean(args[0])) {
+		// A relative path names a file under the working directory, as everywhere else in the CLI.
+		argAbs := ""
+		if len(args) > 0 {
+			argAbs, _ = filepath.Abs(args[0])
+		}
+		if len(args) > 0 && (cur == "" || filepath.Clean(diskPath(cur)) != argAbs) {
 			return fmt.Errorf("refused: patch save cannot save-as (the agent ignores the path and writes the patcher's own file, %s); copy the file on disk instead", cur)
 		}
 		// Snapshot the file before the save (see fileSnap).
@@ -123,7 +128,11 @@ var patchSaveCmd = &cobra.Command{
 			resp.Errors = append(resp.Errors, "Max opened a Save dialog: the patcher has no file")
 		}
 		if resp.Success && !noWait {
-			fp := diskPath(fmt.Sprint(res["filepath"]))
+			fp, _ := res["filepath"].(string) // fmt.Sprint(nil) waited 10 s on a file named "<nil>"
+			if fp == "" {
+				fp = cur
+			}
+			fp = diskPath(fp)
 			if !waitFileWritten(fp, before) {
 				return fmt.Errorf("save sent, but %s did not change within %s", fp, saveWaitTimeout)
 			}
@@ -154,8 +163,11 @@ var patchSaveVoiceCmd = &cobra.Command{
 			return err
 		}
 		res, _ := resp.Result.(map[string]any)
-		if resp.Success && res != nil {
-			fp := diskPath(fmt.Sprint(res["filepath"]))
+		if fpv, _ := res["filepath"].(string); resp.Success && (fpv != "" || before.path != "") {
+			fp := before.path
+			if fpv != "" {
+				fp = diskPath(fpv)
+			}
 			if before.path != fp {
 				before = fileSnap{start: before.start}
 			}
@@ -259,7 +271,7 @@ var findCmd = &cobra.Command{
 var hcoCmd = &cobra.Command{
 	Use:   "hco <src> <outlet> <dst> <inlet>",
 	Short: "Create hidden patchcord",
-	Args:  cobra.ExactArgs(4),
+	Args:  cobra.MatchAll(cobra.ExactArgs(4), portArgs(1, 3)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		resp, err := sendPatch("hiddenconnect", map[string]any{
 			"src_varname": args[0],

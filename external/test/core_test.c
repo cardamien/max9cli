@@ -11,6 +11,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 static int fails = 0, checks = 0;
@@ -146,6 +147,59 @@ static void test_basic(void) {
 	r = call("{\"id\":\"r4\",\"action\":\"lp\"}\r\n");
 	CHECK(r && strstr(r, "\"r4\""), "CRLF: %s", r);
 	free(r);
+	r = call("\n\n{\"id\":\"r5\",\"action\":\"ping\"}\n");
+	CHECK(r && strstr(r, "\"r5\""), "empty lines ignored before request: %s", r);
+	free(r);
+	CHECK(srv_running(S) == 1, "srv_running reports 1 while running");
+	CHECK(srv_respond(S, "{\"success\":true}", 16) == -1, "reply without id or request_id -> -1");
+}
+
+// Many requests in one write: each line used to be dropped with a memmove of the rest of the buffer, so this
+// cost grew with the square of the request count. All replies must come back, in order.
+typedef struct { int fd; const char *p; size_t n; } wjob;
+static void *pipe_writer(void *arg) {
+	wjob *j = arg;
+	for (size_t o = 0; o < j->n;) {
+		ssize_t w = write(j->fd, j->p + o, j->n - o);
+		if (w <= 0) break;
+		o += (size_t)w;
+	}
+	return NULL;
+}
+static void test_pipelined_burst(void) {
+	enum { N = 20000 };
+	char *req = malloc((size_t)N * 40);
+	size_t rl = 0;
+	for (int k = 0; k < N; k++) rl += (size_t)snprintf(req + rl, (size_t)N * 40 - rl, "{\"id\":%d,\"action\":\"ping\"}\n", k);
+	int fd = dial();
+	wjob j = {fd, req, rl};
+	pthread_t t;
+	struct timespec ts0, ts1;
+	clock_gettime(CLOCK_MONOTONIC, &ts0);
+	pthread_create(&t, NULL, pipe_writer, &j);
+	int lines = 0, ordered = 1;
+	char rb[65536], cur[256];
+	size_t cl = 0;
+	while (lines < N) {
+		ssize_t r = read(fd, rb, sizeof rb);
+		if (r <= 0) break;
+		for (ssize_t x = 0; x < r; x++) {
+			if (rb[x] != '\n') { if (cl < sizeof cur - 1) cur[cl++] = rb[x]; continue; }
+			cur[cl] = 0;
+			char want[32];
+			snprintf(want, sizeof want, "{\"id\":%d,", lines);
+			if (strncmp(cur, want, strlen(want))) ordered = 0;
+			cl = 0;
+			lines++;
+		}
+	}
+	pthread_join(t, NULL);
+	close(fd);
+	free(req);
+	clock_gettime(CLOCK_MONOTONIC, &ts1);
+	double ms = (ts1.tv_sec - ts0.tv_sec) * 1e3 + (ts1.tv_nsec - ts0.tv_nsec) / 1e6;
+	printf("pipelined burst: %d pings in one write answered in %.0f ms\n", N, ms);
+	CHECK(lines == N && ordered, "%d pipelined pings: %d replies, in order %d", N, lines, ordered);
 }
 
 static void test_split_and_pipelined(void) {
@@ -173,6 +227,31 @@ static void test_big(void) {
 	char *r = call("{\"id\":\"b1\",\"action\":\"big\"}\n");
 	CHECK(r && strlen(r) > big_reply, "4 MB reply, got %zu", r ? strlen(r) : 0);
 	free(r);
+}
+
+// A 32 MB reply read in bulk. The server used to move the unsent rest of the reply after every partial send.
+static void test_big_bulk(void) {
+	big_reply = 32u << 20;
+	int fd = dial();
+	const char *q = "{\"id\":\"b2\",\"action\":\"big\"}\n";
+	write(fd, q, strlen(q));
+	struct timespec ts0, ts1;
+	clock_gettime(CLOCK_MONOTONIC, &ts0);
+	static char rb[1 << 16];
+	size_t got = 0;
+	int done = 0;
+	while (!done) {
+		ssize_t r = read(fd, rb, sizeof rb);
+		if (r <= 0) break;
+		got += (size_t)r;
+		done = memchr(rb, '\n', (size_t)r) != NULL;
+	}
+	clock_gettime(CLOCK_MONOTONIC, &ts1);
+	close(fd);
+	printf("big reply: %zu bytes in %.0f ms\n", got,
+	       (ts1.tv_sec - ts0.tv_sec) * 1e3 + (ts1.tv_nsec - ts0.tv_nsec) / 1e6);
+	CHECK(done && got > big_reply, "32 MB reply read in bulk, got %zu", got);
+	big_reply = 4u << 20;
 }
 
 static void *many_worker(void *arg) {
@@ -234,6 +313,26 @@ static void test_health(void) {
 	CHECK(r && strstr(r, "\"stuck\""), "stuck request answered after resume: %s", r);
 	free(r);
 	close(fd);
+}
+
+// Two clients send the same id while the main thread is busy: each must get the reply to its own request.
+static void test_shared_id(void) {
+	atomic_store(&paused, 1);
+	int a = dial(), b = dial();
+	const char *qa = "{\"id\":\"dup\",\"action\":\"first\"}\n", *qb = "{\"id\":\"dup\",\"action\":\"second\"}\n";
+	write(a, qa, strlen(qa));
+	usleep(20000);
+	write(b, qb, strlen(qb));
+	usleep(20000);
+	atomic_store(&paused, 0);
+	notify(NULL);
+	char *ra = read_line(a), *rb = read_line(b);
+	CHECK(ra && strstr(ra, "\"first\""), "shared id: first client got %s", ra);
+	CHECK(rb && strstr(rb, "\"second\""), "shared id: second client got %s", rb);
+	free(ra);
+	free(rb);
+	close(a);
+	close(b);
 }
 
 static void test_lifecycle(void) {
@@ -307,10 +406,13 @@ int main(void) {
 	test_json();
 	test_basic();
 	test_split_and_pipelined();
+	test_pipelined_burst();
 	test_big();
+	test_big_bulk();
 	test_many();
 	test_vanish();
 	test_health();
+	test_shared_id();
 	test_lifecycle();
 
 	atomic_store(&quit, 1);

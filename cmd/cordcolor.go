@@ -14,7 +14,7 @@ var cordColorCmd = &cobra.Command{
 	Short:   "Colour a patch cord (saved with the patch; needs max9cli.server 0.3.0)",
 	Long: "Set the colour of the cord from <src> outlet to <dst> inlet, components 0 to 1 (alpha defaults to 1).\n" +
 		"Max 9 saves it as the patchline's \"color\". Done in C by max9cli.server 0.3.0 (the v8 API cannot reach\n" +
-		"patchlines); after rebuilding the external, relaunch Max. Cord midpoints are not settable at runtime.",
+		"patchlines); after rebuilding the external, relaunch Max. For cord segments use cord-shape.",
 	Args: cobra.RangeArgs(7, 8),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		out, err1 := strconv.Atoi(args[1])

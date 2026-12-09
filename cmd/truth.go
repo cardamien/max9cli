@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,7 +27,6 @@ var (
 	truthQuestion string
 	truthModule   string
 	truthK        int
-	truthJSON     bool
 )
 
 type truthEvidence struct {
@@ -71,7 +71,7 @@ var truthCmd = &cobra.Command{
 		for _, obj := range objs {
 			results = append(results, runTruth(obj, truthQuestion, truthModule, truthK, db.ResolveDBPath(flagDB)))
 		}
-		if truthJSON {
+		if flagJSON { // the root --json: a local --json flag shadowed it
 			var v any = results
 			if len(results) == 1 {
 				v = results[0]
@@ -106,7 +106,6 @@ func init() {
 	truthCmd.Flags().StringVarP(&truthQuestion, "question", "q", "", "the question, in words")
 	truthCmd.Flags().StringVar(&truthModule, "module", "", "pick the refpage module (max, msp, m4l, jit, gen); applies to every object named, and one without a refpage in that module keeps its usual one")
 	truthCmd.Flags().IntVar(&truthK, "k", 4, "refpage facts to show beyond lists")
-	truthCmd.Flags().BoolVar(&truthJSON, "json", false, "JSON output")
 	rootCmd.AddCommand(truthCmd)
 }
 
@@ -450,7 +449,8 @@ func truthDBCrossCheck(obj, module string, sel []*refFact, dbPath string) ([]str
 	if _, err := os.Stat(dbPath); err != nil {
 		return nil, ""
 	}
-	c, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro")
+	// A URI built field by field keeps ?, # and % in the path part of the file name.
+	c, err := sql.Open("sqlite", (&url.URL{Scheme: "file", OmitHost: true, Path: dbPath, RawQuery: "mode=ro"}).String())
 	if err != nil {
 		return nil, ""
 	}

@@ -92,3 +92,7 @@ max9cli ao "message" 100 100 "note $1"    # $1 gets quoted literally
 # Right:
 max9cli ao "prepend" 100 100 note --varname note_prep
 ```
+
+## Cord shape (2026-12-09)
+
+`max9cli cord-shape <lineup|route|clear|points> [<src> <out> <dst> <in> [x y ...]]` (alias `cs`) shapes a cord through Max's own `script sendpatchline`, so midpoints can be set at runtime. `lineup` straightens a cord by moving its midpoints, never the boxes; with no source it shapes every cord whose boxes have varnames and counts the rest as skipped. The patcher must not be protected (`check_protected_patcher`). The arrange-menu messages (`align_auto`, `lineupconnections`) cannot be reached from a script and stay manual. Port geometry for planning positions (Max 9.2.1, measured): the port centre is 7 px in from the box edge and ports are `(width - 14) / (count - 1)` apart.

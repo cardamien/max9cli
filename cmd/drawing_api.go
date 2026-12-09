@@ -3,6 +3,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -166,7 +167,7 @@ var jmatCreateCmd = &cobra.Command{
 	Use:   "jmat-create [name] [planecount] [type] [dim_json]",
 	Short: "Create a JitterMatrix",
 	Long:  "Create with name: jmat-create mymatrix\nCreate with specs: jmat-create mymatrix 4 char '[320,240]'",
-	Args:  cobra.RangeArgs(0, 4),
+	Args:  cobra.MatchAll(cobra.RangeArgs(0, 4), intArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		params := map[string]any{}
 		if len(args) > 0 {
@@ -243,14 +244,20 @@ var xhrCmd = &cobra.Command{
 		if !ok || !createResp.Success {
 			return printResponse(createResp)
 		}
-		xhrID := result["xhr_id"].(string)
+		xhrID, ok := result["xhr_id"].(string)
+		if !ok { // an agent reply without an id panicked here
+			return fmt.Errorf("xhr_create: the agent returned no xhr_id: %v", result)
+		}
 
 		// Open
-		_, err = sendPatch("xhr_open", map[string]any{
+		openResp, err := sendPatch("xhr_open", map[string]any{
 			"xhr_id": xhrID, "method": strings.ToUpper(args[0]), "url": args[1],
 		})
 		if err != nil {
 			return err
+		}
+		if !openResp.Success { // sending on a request that did not open reported the send's error, not this one
+			return printResponse(openResp)
 		}
 
 		// Send

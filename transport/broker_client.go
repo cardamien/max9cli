@@ -22,6 +22,11 @@ const brokerDialTimeout = 5 * time.Second
 // SendViaBroker sends a request through the broker socket at path instead of direct UDS, waiting at
 // most timeout for the reply.
 func SendViaBroker(path string, sessionID string, action string, params map[string]any, timeout time.Duration) (*Response, error) {
+	// Same check as DiscoverBroker, for callers that pass a path of their own: never send a request
+	// to a socket another user owns or can open. Nothing was sent, so the direct socket may be tried.
+	if err := CheckOwnSocket(path); err != nil {
+		return nil, fmt.Errorf("%w at %s: %v", ErrBrokerUnreachable, path, err)
+	}
 	dial := brokerDialTimeout
 	if timeout > 0 && timeout < dial {
 		dial = timeout

@@ -201,17 +201,55 @@ func objectExists(varname string) (bool, error) {
 	return resp.Success, nil
 }
 
+// existingNames reports which of names resolve in the current patcher, from one listing: one
+// get_boxtext per name made --rollback cost 3N+2 round trips for N planned objects. A listing labels
+// unnamed boxes obj-<index> only while it runs (unnamed: true), so those are not names. It skips
+// maxmcpid* boxes, which getnamed still finds: such names keep the per-name check.
+func existingNames(names []string) (map[string]bool, error) {
+	resp, err := sendPatch("get_objects_in_patch", nil)
+	if err != nil {
+		return nil, err
+	}
+	if !resp.Success {
+		return nil, fmt.Errorf("listing the target patcher failed: %s", strings.Join(resp.Errors, "; "))
+	}
+	named := map[string]bool{}
+	m, _ := resp.Result.(map[string]any)
+	boxes, _ := m["boxes"].([]any)
+	for _, b := range boxes {
+		bm, _ := b.(map[string]any)
+		box, _ := bm["box"].(map[string]any)
+		v, _ := box["varname"].(string)
+		if un, _ := box["unnamed"].(bool); v != "" && !un {
+			named[v] = true
+		}
+	}
+	out := map[string]bool{}
+	for _, n := range names {
+		if strings.HasPrefix(n, "maxmcpid") {
+			ok, e := objectExists(n)
+			if e != nil {
+				return nil, e
+			}
+			out[n] = ok
+			continue
+		}
+		out[n] = named[n]
+	}
+	return out, nil
+}
+
 // rollbackCreated removes, in reverse order, every planned object that now
 // exists, then checks again. It returns the removed names and those left.
 func rollbackCreated(names []string) (removed, left []string, err error) {
 	var ops []batchOp
 	var present []string
+	exists, e := existingNames(names)
+	if e != nil {
+		return nil, nil, e
+	}
 	for i := len(names) - 1; i >= 0; i-- {
-		exists, e := objectExists(names[i])
-		if e != nil {
-			return nil, nil, e
-		}
-		if exists {
+		if exists[names[i]] {
 			present = append(present, names[i])
 			ops = append(ops, batchOp{Action: "remove_object", Params: map[string]any{"varname": names[i]}})
 		}
@@ -221,12 +259,15 @@ func rollbackCreated(names []string) (removed, left []string, err error) {
 			return nil, nil, e
 		}
 	}
+	if len(present) == 0 {
+		return removed, left, nil
+	}
+	after, e := existingNames(present)
+	if e != nil {
+		return removed, left, e
+	}
 	for _, n := range present {
-		exists, e := objectExists(n)
-		if e != nil {
-			return removed, left, e
-		}
-		if exists {
+		if after[n] {
 			left = append(left, n)
 		} else {
 			removed = append(removed, n)
@@ -270,12 +311,12 @@ var batchGenericCmd = &cobra.Command{
 			if err != nil {
 				return err
 			}
+			exists, err := existingNames(created)
+			if err != nil {
+				return err
+			}
 			for _, v := range created {
-				exists, err := objectExists(v)
-				if err != nil {
-					return err
-				}
-				if exists {
+				if exists[v] {
 					return fmt.Errorf("--rollback refused: varname %q already exists in the target patcher; rollback could remove it", v)
 				}
 			}

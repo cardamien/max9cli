@@ -17,8 +17,10 @@ import (
 // never printed: an empty field is left out, a placeholder type reads "type undocumented".
 
 var (
-	tagRE      = regexp.MustCompile(`<[^>]*>`)
-	blockTagRE = regexp.MustCompile(`(?i)</?(p|br|li|ul|ol|div|h[1-6]|table|tr|td|th|pre|bluebox)\b[^>]*>`)
+	// Only the markup the refpages use is stripped: prose such as "<none>", "<default>" or
+	// "takes a <column row value> message" keeps its words.
+	tagRE      = regexp.MustCompile(`(?i)</?(m|o|i|b|u|a|at|ar|attr|em|strong|code|tt|link|sup|sub|span|font|bar|digest|description|openfilelink)\b[^<>]*>`)
+	blockTagRE = regexp.MustCompile(`(?i)</?(p|br|li|ul|ol|div|h[1-6]|table|thead|tbody|tr|td|th|pre|bluebox)\b[^<>]*>`)
 	spaceRE    = regexp.MustCompile(`\s+`)
 	// a tag replaced by a space can leave "word ." behind
 	spaceBeforePunctRE = regexp.MustCompile(`\s+([.,;:!?)])`)
@@ -337,19 +339,25 @@ func FormatObjectSection(obj internal.ObjectResult, sec string) string {
 		b.WriteString(methodLines(obj, true))
 	case "seealso":
 		b.WriteString(seeAlsoLine(obj))
+	default:
+		fmt.Fprintf(&b, "  unknown section; use one of: %s\n", strings.Join(ObjectSections, ", "))
 	}
 	return b.String()
 }
 
-// placeholderJSONRE matches a JSON string value that is only refpage template text.
-var placeholderJSONRE = regexp.MustCompile(`"\s*TEXT_HERE\s*"`)
+// ObjectSections are the sections FormatObjectSection renders.
+var ObjectSections = []string{"inlets", "outlets", "arguments", "attributes", "methods", "seealso"}
+
+// placeholderJSONRE matches a JSON string value that is only refpage template text. The opening quote
+// must not be escaped (\"), or text inside a longer string would be cut and the JSON broken.
+var placeholderJSONRE = regexp.MustCompile(`(^|[^\\])"\s*TEXT_HERE\s*"`)
 
 // ScrubObject removes TEXT_HERE template text from an object's fields for JSON output,
 // keeping its shape. Placeholder types (INLET_TYPE, ...) are kept: they record that the
 // refpage leaves the type undocumented.
 func ScrubObject(obj internal.ObjectResult) internal.ObjectResult {
 	for _, p := range []*string{&obj.Inlets, &obj.Outlets, &obj.Arguments, &obj.Attributes, &obj.Methods, &obj.OutputDesc} {
-		*p = placeholderJSONRE.ReplaceAllString(*p, `""`)
+		*p = placeholderJSONRE.ReplaceAllString(*p, `$1""`)
 	}
 	for _, p := range []*string{&obj.Digest, &obj.DescriptionText, &obj.WebDescription, &obj.WebOutputDesc} {
 		if IsPlaceholder(*p) {

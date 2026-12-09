@@ -31,7 +31,8 @@ void srv_free(srv *s);
 void srv_drain(srv *s, srv_request_fn fn, void *ctx);
 // Main thread: route one reply from the dispatcher to the connection that sent its request.
 // Accepts protocol replies ({"id":..,"success":..}) and legacy ones ({"request_id":..,"results":..}),
-// Returns 0 when delivered, -1 when unparseable, 1 when the client is gone.
+// Returns 0 when delivered, -1 when unparseable or out of memory (the client is closed), 1 when the client is gone.
+// Requests that share an id (null, or one id from two clients) are answered oldest first.
 int srv_respond(srv *s, const char *json, size_t len);
 
 // Helpers, exposed for tests.

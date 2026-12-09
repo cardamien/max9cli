@@ -17,7 +17,7 @@ max9cli ao "poly~" 200 200 "synth_voice" @voices 8 @steal 1 @parallel 1 --varnam
 max9cli ao "pfft~" 200 300 "spectral_fx" 1024 @overlap 4 @fullspectrum 1 --varname fft_proc
 
 # subpatcher — name is the third arg to cs
-max9cli cs 100 400 "delay_section" --varname delay_sub
+max9cli create-sub 100 400 "delay_section" --varname delay_sub
 
 # bpatcher — @name loads the patcher (not shown in box text, displays UI instead)
 max9cli ao "bpatcher" 100 500 @name "filtergraph~" --varname filter_bp
@@ -33,7 +33,7 @@ max9cli ao "gen" 400 100 @name "filter" --varname filter_gen
 | gen~ | patcher-name | yes (all visible) | yes (embedded) | Name loads .gendsp if found; `@title` for display-only |
 | poly~ | voice-patcher | yes (all visible) | only if file loaded | File must exist; `no patcher` error if missing |
 | pfft~ | process-patcher, fft-size | yes (all visible) | only if file loaded | Second arg is FFT size (int) |
-| subpatcher | name (via `cs`) | name only | yes (empty) | Always works, no file needed |
+| subpatcher | name (via `create-sub`) | name only | yes (empty) | Always works, no file needed |
 | bpatcher | @name patcher | @name NOT in text | only if @name loaded | Displays loaded patcher's UI |
 | gen (inside gen~) | @name | yes | yes (embedded) | NOT `patcher` — `patcher` makes jbogus inside gen~ |
 
@@ -139,6 +139,7 @@ max9cli ao "out" 176 400 1 @comment "audio" --varname gen_out1
 
 - `@min`, `@max` set input range. `@index` sets explicit inlet number.
 - `replace-text` (`rt`) and `recreate` (`rc`) split their text into arguments and keep the typed class (since 2026-11-10): `rc Trem r1_trem @title Tremolo` makes `gen~ r1_trem @title Tremolo` and keeps its cords. Before, `recreate` dropped every token after the first and `rt` sent the text as one quoted symbol (2026-09-29).
+- `rt` on a `p` (subpatcher) box empties it: the box is recreated with no contents (2026-12-09, Max 9.2.1). Rename a subpatcher by editing its saved text outside the live session, or rebuild it; never `rt` a box that holds objects.
 
 **Summary:**
 

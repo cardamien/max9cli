@@ -55,7 +55,10 @@ func ProbeHealth(path string, timeout time.Duration) (*Health, error) {
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(timeout))
-	data, _ := json.Marshal(Request{ID: "health-" + ShortID(), Action: "health"})
+	data, err := json.Marshal(Request{ID: "health-" + ShortID(), Action: "health"})
+	if err != nil {
+		return nil, err
+	}
 	if _, err := conn.Write(append(data, '\n')); err != nil {
 		return nil, err
 	}

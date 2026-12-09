@@ -20,7 +20,7 @@
 
 #include "core.h"
 
-#define M9C_VERSION "0.3.2"
+#define M9C_VERSION "0.3.3"
 
 typedef struct {
 	t_object ob;
@@ -46,16 +46,23 @@ static void m9c_log(void *ctx, const char *msg) { (void)ctx; post("%s", msg); }
 // "command" with no separator. Chunks never split a UTF-8 sequence.
 static void m9c_request(void *ctx, const char *line, size_t len) {
 	t_m9c *x = ctx;
-	long n = (long)(len / M9C_CHUNK) + 2;
+	// The back-off below moves a cut at most 3 bytes (a UTF-8 sequence is at most 4), so every chunk but the
+	// last holds at least M9C_CHUNK - 3 bytes and n atoms always fit the whole request.
+	long n = (long)(len / (M9C_CHUNK - 3)) + 2;
 	t_atom *av = (t_atom *)sysmem_newptr(n * (long)sizeof(t_atom));
 	char *piece = (char *)sysmem_newptr(M9C_CHUNK + 4);
-	if (!av || !piece) { if (av) sysmem_freeptr(av); if (piece) sysmem_freeptr(piece); return; }
+	if (!av || !piece) {
+		if (av) sysmem_freeptr(av);
+		if (piece) sysmem_freeptr(piece);
+		object_error((t_object *)x, "out of memory: dropped a request of %ld bytes", (long)len);
+		return;
+	}
 	long ac = 0;
 	size_t i = 0;
 	while (i < len && ac < n) {
-		size_t end = i + M9C_CHUNK < len ? i + M9C_CHUNK : len;
-		while (end < len && end > i && ((unsigned char)line[end] & 0xC0) == 0x80) end--;
-		if (end == i) end = i + M9C_CHUNK < len ? i + M9C_CHUNK : len;   // no sequence start in reach: cut anyway
+		size_t full = i + M9C_CHUNK < len ? i + M9C_CHUNK : len, end = full;
+		while (end < len && end > i && full - end < 3 && ((unsigned char)line[end] & 0xC0) == 0x80) end--;
+		if (end < len && ((unsigned char)line[end] & 0xC0) == 0x80) end = full;   // no sequence start in reach: cut anyway
 		memcpy(piece, line + i, end - i);
 		piece[end - i] = 0;
 		atom_setsym(av + ac++, gensym(piece));
@@ -251,6 +258,11 @@ static void *m9c_new(t_symbol *s, long ac, t_atom *av) {
 	x->qe = qelem_new(x, (method)m9c_qfn);
 	x->retry = clock_new(x, (method)m9c_retry_tick);
 	x->s = srv_new(m9c_notify, m9c_log, x, M9C_VERSION);
+	if (!x->s) {   // every method dereferences x->s
+		object_error((t_object *)x, "out of memory");
+		object_free(x);
+		return NULL;
+	}
 	object_obex_lookup(x, gensym("#P"), &x->patcher);
 	attr_args_process(x, (short)ac, av);
 	return x;

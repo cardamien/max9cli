@@ -93,8 +93,12 @@ func runRestart(w io.Writer, force bool) error {
 			return &exitCodeError{code: 2, msg: "refused: other patchers are open, and a quit would close them for every session:\n  " +
 				strings.Join(b, "\n  ") + "\nclose your own with clp; ask before --force"}
 		}
-		if _, err := sendPatch("max_message", map[string]any{"message": "quit"}); err != nil && maxRunning() {
+		qr, err := sendPatch("max_message", map[string]any{"message": "quit"})
+		if err != nil && maxRunning() {
 			return &exitCodeError{code: 1, msg: fmt.Sprintf("quit not sent: %v", err)}
+		}
+		if err == nil && qr != nil && !qr.Success { // a refused quit waited 30 s, then blamed a hung Max
+			return &exitCodeError{code: 1, msg: fmt.Sprintf("the agent refused quit: %v", qr.Errors)}
 		}
 		if !waitUntil(restartQuitWait, func() bool { return !maxRunning() }) {
 			return &exitCodeError{code: 1, msg: "Max did not quit within 30 s (a Save dialog or a hung Max); left as it is, see rules/setup-recovery.md"}

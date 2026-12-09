@@ -115,12 +115,19 @@ func currentIs(rep *applyReport, abs, rel string) (bool, error) {
 	for _, p := range l {
 		m, _ := p.(map[string]any)
 		cur, _ := m["is_current"].(bool)
-		fp := fmt.Sprint(m["filepath"])
-		if cur && (strings.HasSuffix(fp, abs) || (rel != "" && strings.HasSuffix(fp, rel))) {
+		fp, _ := m["filepath"].(string) // fmt.Sprint(nil) gave "<nil>", which could end with a name
+		if cur && (strings.HasSuffix(fp, abs) || (rel != "" && pathEndsWith(fp, rel))) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// pathEndsWith reports whether fp ends with the path p at a "/" boundary: "x.maxpat" must not match
+// "/patches/abcx.maxpat". Max's paths start with a volume name ("Macintosh HD:/Users/...").
+func pathEndsWith(fp, p string) bool {
+	p = strings.TrimPrefix(p, "./")
+	return fp == p || strings.HasSuffix(fp, "/"+p) || strings.HasSuffix(fp, ":"+p)
 }
 
 // runApply is the whole apply sequence; it returns the report (exit code inside).
@@ -131,6 +138,12 @@ func runApply(specPath string, save, full, validate, skipBatch, dryRun bool) (*a
 	spec, err := LoadSpec(specPath)
 	if err != nil {
 		rep.say("APPLY: %v", err)
+		rep.fail(exitSpecInvalid)
+		return rep, nil
+	}
+	if strings.TrimSpace(spec.Patcher) == "" {
+		// filepath.Abs("") is the working directory: the target guard compared open patchers with it
+		rep.say("APPLY: bad spec: no \"patcher\" file")
 		rep.fail(exitSpecInvalid)
 		return rep, nil
 	}
@@ -231,8 +244,12 @@ func runApply(specPath string, save, full, validate, skipBatch, dryRun bool) (*a
 				// Another class: replace the box; the batch adds it again and remakes the spec's cords.
 				rep.say("update: %s changes class %s -> %s, replaced", o.Name, texts[o.Name].class, toks[0])
 				rep.Requests++
-				if _, err := sendPatch("remove_object", map[string]any{"varname": o.Name, "ignore_missing": true}); err != nil {
+				rr, err := sendPatch("remove_object", map[string]any{"varname": o.Name, "ignore_missing": true})
+				if err != nil {
 					return rep, err
+				}
+				if !rr.Success { // the batch would add a second box with the same name next to the old one
+					return rep, fmt.Errorf("remove %s before replacing it: %v", o.Name, rr.Errors)
 				}
 				present[o.Name] = false
 				continue
@@ -359,7 +376,10 @@ func runApply(specPath string, save, full, validate, skipBatch, dryRun bool) (*a
 			rep.say("APPLY: cannot read %s before saving: %v", abs, err)
 			rep.fail(exitNotSaved)
 		} else {
-			saveMark, _ := transport.ConsoleMark(logPath)
+			saveMark, serr := transport.ConsoleMark(logPath)
+			if serr != nil && merr == nil {
+				saveMark = mark // offset 0 would read the whole log and blame old errors on this save
+			}
 			rep.Requests++
 			resp, err := sendPatch("patcher_save", map[string]any{})
 			if err != nil {
@@ -374,9 +394,10 @@ func runApply(specPath string, save, full, validate, skipBatch, dryRun bool) (*a
 				deadline := time.Now().Add(applySaveTimeout)
 				changed := false
 				for time.Now().Before(deadline) {
-					after, _ := fileMD5(abs)
+					// Max may be rewriting the file: an unreadable file is not yet a changed one
+					after, aerr := fileMD5(abs)
 					st, e := os.Stat(abs)
-					if after != before || (e == nil && !st.ModTime().Equal(beforeMod)) {
+					if aerr == nil && (after != before || (e == nil && !st.ModTime().Equal(beforeMod))) {
 						changed = true
 						break
 					}

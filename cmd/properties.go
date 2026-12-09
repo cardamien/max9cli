@@ -111,7 +111,7 @@ var setNumberCmd = &cobra.Command{
 	Use:     "set-number <varname> <value>",
 	Aliases: []string{"num"},
 	Short:   "Set number/dial value",
-	Args:    cobra.ExactArgs(2),
+	Args:    cobra.MatchAll(cobra.ExactArgs(2), floatArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		resp, err := sendPatch("set_number", map[string]any{
 			"varname": args[0],

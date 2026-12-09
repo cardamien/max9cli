@@ -2,6 +2,7 @@
 package cmd
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -53,9 +54,11 @@ var lapiSetCmd = &cobra.Command{
 }
 
 var lapiCallCmd = &cobra.Command{
-	Use:   "call <path...> <function> [args...]",
+	Use:   "call <path...> <function> | <path...> -- <function> [args...]",
 	Short: "Call a LOM function",
-	Long:  "Call a LOM function. Use -- to separate path from function and args.\nExample: max9cli lapi call live_set start_playing",
+	Long: "Call a LOM function. Without --, the last word is the function. Use -- to separate the path from the\n" +
+		"function and its arguments.\nExamples: max9cli lapi call live_set start_playing\n" +
+		"          max9cli lapi call live_set tracks 0 -- get_value 5",
 	Args:  cobra.MinimumNArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// Heuristic: last arg that doesn't look like a number/path component is the function
@@ -66,12 +69,29 @@ var lapiCallCmd = &cobra.Command{
 		var path string
 		var callArgs []any
 
-		if funcName != "" {
-			path = strings.Join(args, " ")
-		} else {
-			// Default: everything except last is path, last is function name
-			funcName = args[len(args)-1]
-			path = strings.Join(args[:len(args)-1], " ")
+		// Words after -- were read as path words before: the documented separator did nothing.
+		pos, after := args, []string(nil)
+		if dash := cmd.ArgsLenAtDash(); dash >= 0 {
+			pos, after = args[:dash], args[dash:]
+		}
+		switch {
+		case funcName != "":
+			path = strings.Join(pos, " ")
+		case after != nil:
+			if len(after) == 0 {
+				return fmt.Errorf("invalid argument: no function after --")
+			}
+			path, funcName, after = strings.Join(pos, " "), after[0], after[1:]
+		default:
+			// Everything except the last word is the path, the last word is the function name
+			funcName = pos[len(pos)-1]
+			path = strings.Join(pos[:len(pos)-1], " ")
+		}
+		if strings.TrimSpace(path) == "" {
+			return fmt.Errorf("invalid argument: no LOM path before the function %q", funcName)
+		}
+		for _, a := range after {
+			callArgs = append(callArgs, a)
 		}
 
 		funcArgs, _ := cmd.Flags().GetStringArray("arg")

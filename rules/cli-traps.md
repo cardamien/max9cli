@@ -64,7 +64,7 @@ max9cli msg -- ---step3 0
 max9cli ga -- ---anote
 ```
 
-Without the `--`, you get `Error: bad flag syntax: ---afill`. Place `--` immediately after the subcommand (`msg`, `sa`, `ga`, `setval`, `send-bang`) and before the first positional that starts with `-`.
+Without the `--`, you get `Error: bad flag syntax: ---afill`. Place `--` immediately after the subcommand (`msg`, `sa`, `ga`, `setval`, `send-bang`, and `ao` for an argument such as `ao s 40 40 --varname SLogic -- ---logic`, 2026-12-09) and before the first positional that starts with `-`.
 
 **Trap — cascading flag-parse loss past `--`:** `--` is a one-shot signal that disables flag parsing for the **rest of the call**, not just the next arg. Any flags after `--` (e.g. `--varname rw_recv`) are silently demoted to positionals and consumed as object text:
 

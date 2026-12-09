@@ -130,6 +130,14 @@ func ForceNewSessionID(sessionFile string) string {
 	dir := filepath.Dir(sessionFile)
 	os.MkdirAll(dir, 0700)
 
-	os.WriteFile(sessionFile, []byte(id), 0644)
+	// Write a temp file and rename it over the session file: a concurrent reader sees the old ID or the
+	// new one, never an empty or partial file. 0600: the ID scopes this user's patcher target.
+	if f, err := os.CreateTemp(dir, ".session-*"); err == nil {
+		_, werr := f.WriteString(id)
+		cerr := f.Close()
+		if werr != nil || cerr != nil || os.Rename(f.Name(), sessionFile) != nil {
+			os.Remove(f.Name())
+		}
+	}
 	return id
 }

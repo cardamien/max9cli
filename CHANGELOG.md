@@ -1,10 +1,83 @@
 # Changelog
 
-## [Unreleased]
+## [0.12.0] - 2026-12-09
+
+A reliability and performance pass over every layer: the socket server, the broker, the database, the CLI and the agent; agent 0.12.0, max9cli.server 0.3.3. Each fixed bug has a test that fails on the code before the fix. Tested on Max 9.2.1 (smoke test 205/205). Relaunch Max after installing (the external and the agent changed), then run `sp` again in every session.
 
 ### Added
+- `cord-shape` (`cs`): `lineup` (Align Connections), `route` (Route Patch Cords), `clear` (Remove All Segments) or `points x y ...` for one cord or every cord of the target patcher, through `script sendpatchline` sent to the patcher from the v8 agent. No external rebuild, no window focus, boxes stay where they are. README no longer says cord midpoints cannot be set at runtime.
 - `docs/demo/`: a GIF of a patch built live from the terminal (`build-patch.gif`) and the scripts that record it again (`record-demo.sh` films only the patcher window and adds the commands as captions; needs ffmpeg and Swift).
 - `restart`: quits Max cleanly, reopens `agent/bootstrap.maxpat` in the background and waits for the agent. Refused (exit 2) while any patcher other than bootstrap is open, since a quit drops every session's targets; `--force` skips the check. It never force-quits: exit 1 when Max does not quit within 30 s. Measured on Max 9.2.1: quit 2.6 s, relaunch to agent 6.6 s.
+- Tests: Node tests for the agent dispatcher (`agent/dispatcher_test.mjs`, 21), a pipelined-burst and a 32 MB reply test for max9cli.server, and reliability tests in every Go package.
+
+### Changed
+- `cs` is `cord-shape` only. `create-sub` had the same alias, but cobra already ran `cord-shape` for it; `create-sub` keeps its full name. README, RULES.md and rules/patcher-types.md no longer say `cs` creates a subpatcher.
+- `doc a b --json` prints one JSON array when there is more than one result (it printed several JSON documents in a row). One result still prints one object.
+- `doc`, `lom` and `jsapi` report "not found" as `Error: [not found] <name>` and exit 1 through the normal exit path (they called `os.Exit` inside the command).
+- `version --check` exits 1 on a stale database or agent, as documented (it exited 2).
+- Numeric arguments are checked before anything is sent: `connect a x b 0`, `set-number n abc` or `buf peek b 0 1.5` are refused instead of sending 0. Inlet and outlet numbers must be 0 or more, in commands and in `apply` specs.
+- `lapi call <path...> -- <function> [args...]` passes the words after `--` as the function and its arguments, as the help always said.
+- The default database path honours an absolute `XDG_DATA_HOME`; a database already under `~/.local/share/max9cli` is still found.
+- `enter-sub`, `exit-sub`, `enter-parent`, `add-io` and `autofit` report a missing object, a missing parent, the top level or a bad `io_type` as an error, exit 2 (they posted it to the Max console and returned success).
+- `doc search` lists the best matches first: a match in the name ranks above one in the digest, then the body. The results came in database order, and `--limit` kept whichever came first ("filter" gave change, console, stripnote).
+- `rt` / `rc` on a `[p]` box with objects inside is refused: recreating it emptied the subpatcher.
+- `bootstrap` is a protected patcher like `max-agent`: edits there need `agent-unlock`.
+- The transport face shows a fixed turquoise play button while the server runs. Its breathing animation redrew 30 times a second and kept Max at 15-20% CPU while idle; Max now idles at about 2.5% (Max 9.2.1, bootstrap only).
+- `add-io` help names the two types it accepts, `inlet` and `outlet`; RULES.md showed `inlet~`, which the agent refuses.
+
+### Fixed (max9cli.server)
+- A reply it could not build or queue (out of memory) now closes that client instead of leaving it waiting.
+- Pending replies are answered in request order and capped at 4,096 per client.
+- Request chunking no longer cuts inside a run of UTF-8 continuation bytes.
+
+### Fixed (broker)
+- Reads and writes to Max time out after 30 s.
+- A non-string request `id` comes back unchanged, and an over-long line is reported.
+- A stale or unreadable PID file no longer stops `serve`. `broker stop` signals the PID only while a broker answers on its socket.
+- Transport writes the session file atomically.
+
+### Fixed (database)
+- `doc` on an object with no category (5 objects in the 9.2.1 database, e.g. `jit.gl.meshwarp`) failed with a scan error.
+- Searches no longer fail with an FTS5 syntax error on words such as `a-b`, `name:x`, `(` or a lone `AND`.
+- Prose such as `<none>` or `<default>` in reference text is kept instead of stripped as a tag.
+- `db install` refuses a database of another schema version and reports a failed write at close.
+
+### Fixed (command)
+- `apply` waits for a readable file after `--save`, refuses a spec without `"patcher"`, stops when replacing a box fails, and checks nested `"patcher"` specs.
+- `patch save <relative path>` is no longer refused.
+
+### Fixed (agent)
+- Every 10th signal object added outside a batch failed with `result_data is not defined` instead of running the signal-safety check. That check never saw `[*~]` (it reports maxclass `times~`), so a gain above 1 went unflagged.
+- A request parameter named `id`, `action`, `session_id` or `request_id` no longer replaces the request's own. An unknown object type gets one error reply instead of two.
+- Entering a subpatcher no longer writes the parent's layout counters into the subpatcher's state. A request that fails still saves the session state.
+- Long replies are no longer cut inside a UTF-16 surrogate pair.
+- `cord-color` works on a cord from a box to itself. An expired session's `agent-unlock` is dropped with it. `lp` lists two open patchers that share a name and path.
+- `ls` gives a cord to an unnamed box its listing label (the destination was empty when the box came later in the patch), and a label never repeats a name a real box has.
+- In a batch, `move_object` on a missing box is reported as an error (it counted as done), and `patcher_getattr` / `patcher_getattrnames` return their values.
+- `rc` / `rt` keep the old box when the new text makes no object (it was removed first, then lost).
+- Message text with a leading space or a lone `.` no longer gives an empty word or NaN. `sba` ignores spaces around numbers (`"1 2 "` set three values).
+- The large-patch warning counts the patcher being edited (it counted the agent's own patcher).
+- `m9helper.js` frees its SnapshotAPI when the call fails. `transport-ui.js` stops its redraw task when the box is deleted.
+
+### Fixed (tools)
+- `agent/embed_dispatcher.py` checks the maxpat before writing anything, writes both files atomically, and rewrites a CRLF `dispatcher.js` with LF so its hash matches `max9cli version`.
+
+### Performance
+
+Measured on an Apple silicon Mac with Max 9.2.1. Agent rows run in the Node test harness; the others are stress cases from the test suite or timed commands. Output is unchanged.
+
+| Case | 0.11.0 | 0.12.0 |
+|---|---|---|
+| `ls` on 1,000 boxes (agent) | 4.8 ms | 1.3 ms |
+| Autofit placing a box in a 5,000-box row (agent) | 29.7 ms | 0.13 ms |
+| 32 MB reply from max9cli.server | 2,054 ms | 210 ms |
+| Broker memory per short connection | 4.2 MB | 67 KB |
+| `apply` validation, 23-object spec | 384 ms | 31 ms |
+| `truth` for one object / four objects | 126 / 472 ms | 32 / 96 ms |
+| `batch --rollback` name checks, 11 planned objects | 34 round trips | 5 round trips |
+| Max idle CPU with only the bootstrap open | 15-20% | about 2.5% |
+
+`ls` reads each box's text while listing, with no JSON round trip and no lookup per box. Batch sub-operations no longer send replies nobody waits for. Autofit finds the first free spot in one sweep and no longer stops after 20 shifts with the box still overlapping. max9cli.server sends a large reply from a per-client offset instead of moving the unsent rest after each partial send. The broker's read buffer starts at 64 KiB and grows to the same 4 MiB limit. `apply` reads the corpus counts of the spec's classes only. `truth` scans the user guide once per sentence and builds context only for the hits shown. `batch --rollback` checks names with one listing per phase. The transport face no longer animates while the server runs.
 
 ## [0.11.0] - 2026-12-08
 

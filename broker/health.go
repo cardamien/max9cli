@@ -45,6 +45,9 @@ func (h *HealthMonitor) Close() {
 	defer h.mu.Unlock()
 	if h.conn != nil {
 		h.conn.Close()
+		// Conn and Reader return nil from now on: requests fail with "not connected to Max" at once.
+		h.conn = nil
+		h.reader = nil
 		h.connected = false
 	}
 }

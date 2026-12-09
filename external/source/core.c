@@ -17,6 +17,7 @@
 
 #define MAX_LINE (64u << 20)    // a request line longer than this closes the client
 #define HEALTH_WAIT_MS 100      // how long health waits for the main thread
+#define MAX_PENDING 4096        // over this many unanswered requests, the oldest is forgotten
 
 // ---------------------------------------------------------------- small helpers
 
@@ -153,7 +154,8 @@ static int raw_is(const char *s, size_t n, const char *lit) { return strlen(lit)
 
 // ---------------------------------------------------------------- server state
 
-typedef struct { int fd; unsigned id; buf in, out; int dead; } client;   // dead: close at the end of this pass
+// out_off: bytes of out already sent. dead: close at the end of this pass.
+typedef struct { int fd; unsigned id; buf in, out; size_t out_off; int dead; } client;
 typedef struct req { struct req *next; char *line; size_t len; } req;
 typedef struct pend { struct pend *next; unsigned conn; char *id; size_t idlen; double t0; } pend;
 
@@ -178,7 +180,8 @@ struct srv {
 	unsigned next_id;
 	req *qhead, *qtail;
 	size_t queued;
-	pend *pending;
+	pend *pending;            // oldest first
+	size_t npending;
 	unsigned long main_seq;   // bumped by every srv_drain
 	double main_seen;         // mono time of the last srv_drain
 	int probe;                // a health probe waits for the main thread
@@ -202,21 +205,22 @@ static client *find_client(srv *s, unsigned id) {
 	return NULL;
 }
 
-static void reply_raw(client *c, buf *msg) {
-	buf_add(&c->out, msg->p, msg->len);
+// A reply that could not be built or queued closes the client: it sees EOF, never truncated JSON.
+static void reply_raw(client *c, buf *msg, int built) {
+	if (built != 0 || buf_add(&c->out, msg->p, msg->len)) c->dead = 1;
 }
 
 // --------------------------------------------------------------- request handling (socket thread, lock held)
 
 static void reply_error(client *c, const char *why) {
 	buf m = {0};
-	buf_str(&m, "{\"id\":null,\"success\":false,\"result\":null,\"errors\":[\"");
+	int bad = buf_str(&m, "{\"id\":null,\"success\":false,\"result\":null,\"errors\":[\"");
 	for (const char *p = why; *p; p++) {
-		if (*p == '"' || *p == '\\') buf_add(&m, "\\", 1);
-		buf_add(&m, p, 1);
+		if (*p == '"' || *p == '\\') bad |= buf_add(&m, "\\", 1);
+		bad |= buf_add(&m, p, 1);
 	}
-	buf_str(&m, "\"]}\n");
-	reply_raw(c, &m);
+	bad |= buf_str(&m, "\"]}\n");
+	reply_raw(c, &m, bad);
 	buf_free(&m);
 }
 
@@ -226,7 +230,7 @@ static void handle_health(srv *s, size_t ci, const char *id, size_t idlen) {
 	if (s->notify) s->notify(s->ctx);
 	double until = mono_ms() + HEALTH_WAIT_MS;
 	int responsive = 0;
-	while (mono_ms() < until) {
+	while (mono_ms() < until && !atomic_load(&s->stop)) {
 		pthread_mutex_unlock(&s->mu);
 		usleep(2000);
 		pthread_mutex_lock(&s->mu);
@@ -235,28 +239,28 @@ static void handle_health(srv *s, size_t ci, const char *id, size_t idlen) {
 	double now = mono_ms();
 	char num[64];
 	buf m = {0};
-	buf_str(&m, "{\"id\":");
-	buf_add(&m, id, idlen);
-	buf_str(&m, ",\"success\":true,\"result\":{\"alive\":true,\"server\":\"max9cli.server\",\"version\":\"");
-	buf_str(&m, s->version);
+	int bad = buf_str(&m, "{\"id\":");
+	bad |= buf_add(&m, id, idlen);
+	bad |= buf_str(&m, ",\"success\":true,\"result\":{\"alive\":true,\"server\":\"max9cli.server\",\"version\":\"");
+	bad |= buf_str(&m, s->version);
 	snprintf(num, sizeof num, "\",\"uptime_s\":%.0f", (now - s->started) / 1000.0);
-	buf_str(&m, num);
-	buf_str(&m, responsive ? ",\"main_responsive\":true" : ",\"main_responsive\":false");
+	bad |= buf_str(&m, num);
+	bad |= buf_str(&m, responsive ? ",\"main_responsive\":true" : ",\"main_responsive\":false");
 	snprintf(num, sizeof num, ",\"main_last_seen_ms\":%.0f", s->main_seen > 0 ? now - s->main_seen : -1.0);
-	buf_str(&m, num);
+	bad |= buf_str(&m, num);
 	snprintf(num, sizeof num, ",\"queued\":%zu,\"pending\":[", s->queued);
-	buf_str(&m, num);
+	bad |= buf_str(&m, num);
 	int first = 1;
 	for (pend *p = s->pending; p; p = p->next) {
-		buf_str(&m, first ? "{\"id\":" : ",{\"id\":");
+		bad |= buf_str(&m, first ? "{\"id\":" : ",{\"id\":");
 		first = 0;
-		buf_add(&m, p->id, p->idlen);
+		bad |= buf_add(&m, p->id, p->idlen);
 		snprintf(num, sizeof num, ",\"age_ms\":%.0f}", now - p->t0);
-		buf_str(&m, num);
+		bad |= buf_str(&m, num);
 	}
-	buf_str(&m, "]},\"errors\":[]}\n");
+	bad |= buf_str(&m, "]},\"errors\":[]}\n");
 	// the client array may not move while unlocked (only this thread changes it)
-	reply_raw(&s->cl[ci], &m);
+	reply_raw(&s->cl[ci], &m, bad);
 	buf_free(&m);
 }
 
@@ -272,12 +276,12 @@ static void handle_line(srv *s, size_t ci, char *line, size_t len) {
 		if (raw_is(line + as, al, "\"ping\"")) {
 			char tail[128];
 			buf m = {0};
-			buf_str(&m, "{\"id\":");
-			buf_add(&m, id, idlen);
+			int bad = buf_str(&m, "{\"id\":");
+			bad |= buf_add(&m, id, idlen);
 			snprintf(tail, sizeof tail, ",\"success\":true,\"result\":{\"status\":\"ok\",\"timestamp\":%.0f},\"errors\":[]}\n",
 			         now_ms(CLOCK_REALTIME));
-			buf_str(&m, tail);
-			reply_raw(c, &m);
+			bad |= buf_str(&m, tail);
+			reply_raw(c, &m, bad);
 			buf_free(&m);
 			return;
 		}
@@ -297,8 +301,20 @@ static void handle_line(srv *s, size_t ci, char *line, size_t len) {
 	p->idlen = idlen;
 	p->conn = c->id;
 	p->t0 = mono_ms();
-	p->next = s->pending;
-	s->pending = p;
+	// FIFO: the main thread answers in request order, so a reply whose id several requests share
+	// (null, or the same id from two clients) goes to the oldest one, the request it answers.
+	if (s->npending >= MAX_PENDING) {
+		pend *old = s->pending;   // never answered: forget it rather than grow without end
+		s->pending = old->next;
+		free(old->id);
+		free(old);
+		s->npending--;
+		logf_(s, "max9cli: over %s unanswered requests, forgot the oldest%s", "4096", NULL);
+	}
+	pend **tail = &s->pending;
+	while (*tail) tail = &(*tail)->next;
+	*tail = p;
+	s->npending++;
 	memcpy(r->line, line, len + 1);
 	r->len = len;
 	if (s->qtail) s->qtail->next = r; else s->qhead = r;
@@ -315,6 +331,7 @@ static void drop_pending_for(srv *s, unsigned conn) {
 			*pp = d->next;
 			free(d->id);
 			free(d);
+			s->npending--;
 		} else pp = &(*pp)->next;
 	}
 }
@@ -372,32 +389,40 @@ static void read_client(srv *s, size_t i) {
 		else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) s->cl[i].dead = 1;
 		break;
 	}
+	// Walk the complete lines with an offset and drop them once: dropping each line moved the rest of the
+	// buffer every time, quadratic in the number of requests a client sends in one write.
+	buf *in = &s->cl[i].in;
+	size_t off = 0;
 	char *nl;
-	while (s->cl[i].in.len && (nl = memchr(s->cl[i].in.p, '\n', s->cl[i].in.len))) {
-		size_t n = (size_t)(nl - s->cl[i].in.p);
+	while (off < in->len && (nl = memchr(in->p + off, '\n', in->len - off))) {
+		size_t n = (size_t)(nl - (in->p + off));
 		char *line = malloc(n + 1);
 		if (!line) { s->cl[i].dead = 1; return; }
-		memcpy(line, s->cl[i].in.p, n);
+		memcpy(line, in->p + off, n);
 		line[n] = 0;
-		buf_drop(&s->cl[i].in, n + 1);
+		off += n + 1;
 		if (n) handle_line(s, i, line, n);
 		free(line);
 	}
+	buf_drop(in, off);
 }
 
 static void write_client(srv *s, size_t i) {
+	// Sent bytes stay in the buffer behind out_off until everything is sent. Dropping them after each send moved
+	// the unsent rest of a multi-megabyte reply once per send (a Unix socket takes a few kB per send).
 	client *c = &s->cl[i];
-	while (c->out.len) {
+	while (c->out_off < c->out.len) {
 #ifdef MSG_NOSIGNAL
-		ssize_t w = send(c->fd, c->out.p, c->out.len, MSG_NOSIGNAL);
+		ssize_t w = send(c->fd, c->out.p + c->out_off, c->out.len - c->out_off, MSG_NOSIGNAL);
 #else
-		ssize_t w = send(c->fd, c->out.p, c->out.len, 0);
+		ssize_t w = send(c->fd, c->out.p + c->out_off, c->out.len - c->out_off, 0);
 #endif
-		if (w > 0) { buf_drop(&c->out, (size_t)w); continue; }
-		if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return;
-		c->dead = 1;
+		if (w > 0) { c->out_off += (size_t)w; continue; }
+		if (!(w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))) c->dead = 1;
 		return;
 	}
+	buf_drop(&c->out, c->out_off);   // all sent: out.len is 0 again, which is what poll and the caller test
+	c->out_off = 0;
 }
 
 static void *thread_main(void *arg) {
@@ -510,9 +535,9 @@ int srv_start(srv *s, const char *path, char *e, size_t el) {
 	if (fd < 0) return err(e, el, SRV_ERR_SYS, "socket()", path);
 	fcntl(fd, F_SETFD, FD_CLOEXEC);
 	fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
-	mode_t old = umask(077);
+	// No umask(077) around bind: umask is process-wide and would race Max's other threads. The chmod below
+	// closes the gap, and accept_all refuses peers of another user (getpeereid) in any case.
 	int b = bind(fd, (struct sockaddr *)&a, sizeof a);
-	umask(old);
 	if (b != 0) { int k = errno; close(fd); errno = k; return err(e, el, SRV_ERR_SYS, "bind", path); }
 	chmod(path, 0600);
 	if (listen(fd, 64) != 0 || stat(path, &st) != 0) { int k = errno; close(fd); unlink(path); errno = k; return err(e, el, SRV_ERR_SYS, "listen", path); }
@@ -621,27 +646,28 @@ int srv_respond(srv *s, const char *json, size_t len) {
 
 	size_t is, il, ss, sl, rs, rl;
 	buf out = {0};
+	int bad = 0;
 	const char *id;
 	size_t idlen;
 	if (json_find_key(min, mlen, "id", &is, &il) == 0 && json_find_key(min, mlen, "success", &ss, &sl) == 0) {
 		id = min + is;
 		idlen = il;
-		buf_add(&out, min, mlen);
+		bad |= buf_add(&out, min, mlen);
 	} else if (json_find_key(min, mlen, "request_id", &is, &il) == 0 && !falsy(min + is, il)) {
 		id = min + is;
 		idlen = il;
-		buf_str(&out, "{\"id\":");
-		buf_add(&out, id, idlen);
-		buf_str(&out, ",\"success\":true,\"result\":");
-		if (json_find_key(min, mlen, "results", &rs, &rl) == 0) buf_add(&out, min + rs, rl);
-		else buf_add(&out, min, mlen);
-		buf_str(&out, ",\"errors\":[]}");
+		bad |= buf_str(&out, "{\"id\":");
+		bad |= buf_add(&out, id, idlen);
+		bad |= buf_str(&out, ",\"success\":true,\"result\":");
+		if (json_find_key(min, mlen, "results", &rs, &rl) == 0) bad |= buf_add(&out, min + rs, rl);
+		else bad |= buf_add(&out, min, mlen);
+		bad |= buf_str(&out, ",\"errors\":[]}");
 	} else {
 		logf_(s, "max9cli: response has no id or request_id%s%s", NULL, NULL);
 		free(min);
 		return -1;
 	}
-	buf_add(&out, "\n", 1);
+	bad |= buf_add(&out, "\n", 1);
 
 	int rc = 1;
 	pthread_mutex_lock(&s->mu);
@@ -649,15 +675,18 @@ int srv_respond(srv *s, const char *json, size_t len) {
 		pend *p = *pp;
 		if (p->idlen == idlen && memcmp(p->id, id, idlen) == 0) {
 			client *c = find_client(s, p->conn);
-			if (c) { buf_add(&c->out, out.p, out.len); rc = 0; }
+			if (c) { reply_raw(c, &out, bad); rc = c->dead ? -1 : 0; }
 			*pp = p->next;
 			free(p->id);
 			free(p);
+			s->npending--;
 			break;
 		}
 	}
+	// wake under the lock: srv_stop closes the pipe under it, so the write never meets a closed fd
+	if (rc != 1) wake(s);
 	pthread_mutex_unlock(&s->mu);
-	if (rc == 0) wake(s);
+	if (bad) logf_(s, "max9cli: out of memory building a reply%s%s", NULL, NULL);
 	buf_free(&out);
 	free(min);
 	return rc;

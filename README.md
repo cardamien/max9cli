@@ -2,7 +2,7 @@
 
 Drive a running Max 9 from the terminal: create, wire, configure and check patches, and look up what the installed Max says about any object. Built for coding agents as much as for people. MIT licensed, macOS only, by cardamien. Not affiliated with Cycling '74 or Ableton.
 
-**Version:** 0.11.0 (agent 0.11.0, max9cli.server 0.3.2) | **Go:** 1.26.1+ | **Requires:** Max 9 on macOS
+**Version:** 0.12.0 (agent 0.12.0, max9cli.server 0.3.3) | **Go:** 1.26.1+ | **Requires:** Max 9 on macOS
 
 Working rules for agents: `RULES.md` (the short core), then the topic file its section 8 names (`rules/`). Changes: `CHANGELOG.md`.
 
@@ -142,7 +142,7 @@ max9cli chain "cycle~ 440" "*~ 0.5" ezdac~ \
 | `add-configured <type> <x> <y>` | `ac` | Create + set attributes atomically |
 | `add-chain <types...>` | `chain` | Create objects wired in sequence |
 | `add-many --spec ...` | `am` | Create multiple objects from specs |
-| `add-io <x> <y> <type>` | | Add inlet/outlet to subpatcher |
+| `add-io <x> <y> <type>` | | Add an inlet or outlet to the current subpatcher: `inlet` or `outlet` (it carries signal when a signal is wired to it; `inlet~` is refused) |
 | `apply <spec.json> [--save] [--dry-run] [--full] [--skip-batch]` | | Build a patch from a JSON spec in one batch, then validate, read back and diff console and saved file (exit 3 to 8; spec format in `cmd/apply_spec.go` and `rules/builds.md`) |
 
 ### Object Modification
@@ -152,8 +152,8 @@ max9cli chain "cycle~ 440" "*~ 0.5" ezdac~ \
 | `set-attr <varname> <attr> <val>` | `sa` | Set one attribute |
 | `set-attrs-batch <varname> k=v...` | `sab` | Set multiple attributes |
 | `move-object <varname> <x> <y>` | `mo` | Reposition object |
-| `recreate <varname> <new_args>` | `rc` | Change creation args (preserves wiring) |
-| `replace-text <varname> <text>` | `rt` | Change object text (preserves wiring) |
+| `recreate <varname> <new_args>` | `rc` | Change creation args (preserves wiring). The old box stays when the new text makes no object |
+| `replace-text <varname> <text>` | `rt` | Change object text (preserves wiring). Refused on a `[p]` box with objects inside, which it would empty |
 | `autofit <varname>` | | Auto-size to text content |
 | `remove-object <varname>` | `ro` | Delete object |
 | `hide <varname>` | | Hide object |
@@ -166,6 +166,7 @@ max9cli chain "cycle~ 440" "*~ 0.5" ezdac~ \
 |---------|-------|-------------|
 | `connect <src> <out> <dst> <in>` | `co` | Wire two objects |
 | `cord-color <src> <out> <dst> <in> r g b [a]` | `cc` | Colour a cord, saved with the patch (max9cli.server 0.3.0) |
+| `cord-shape <lineup\|route\|clear\|points> [<src> <out> <dst> <in> [x y ...]]` | `cs` | Align Connections, Route Patch Cords, Remove All Segments, or set segment points; one cord or all; objects do not move |
 | `connect-batch <specs...>` | `cob` | Wire multiple (format: `src:out-dst:in`) |
 | `disconnect <src> <out> <dst> <in>` | | Remove patchcord |
 | `hco <src> <out> <dst> <in>` | | Hidden connection |
@@ -181,12 +182,12 @@ max9cli chain "cycle~ 440" "*~ 0.5" ezdac~ \
 | `switch-patcher <name>` | `sp` | Switch target patcher |
 | `new-patcher <path.maxpat> [--no-open] [--no-switch]` | `np` | Write an empty patcher in Max's own layout (never under 256 bytes, which Max opens as text), open it in `/Applications/Max.app` in the background, wait for `lp`, target it; refuses an existing file |
 | `close-patcher <name> [--discard]` | `clp` | Close a patcher window; refuses unsaved changes unless `--discard`, refuses the patcher hosting the agent, retargets sessions aimed at it |
-| `create-sub <x> <y> <name>` | `cs` | Create subpatcher |
-| `enter-sub <varname>` | `es` | Navigate into subpatcher |
-| `exit-sub` | `xs` | Navigate to parent |
+| `create-sub <x> <y> <name>` | | Create subpatcher |
+| `enter-sub <varname>` | `es` | Navigate into subpatcher; exit 2 when the box is missing or not a subpatcher |
+| `exit-sub` | `xs` | Navigate to parent; exit 2 at the top level |
 | `find <query>` | | Deep recursive search |
 | `get-position` | `pos` | Get bounding rect of all objects |
-| `agent-unlock` | | Temporarily allow edits to protected patchers (session-scoped) |
+| `agent-unlock` | | Temporarily allow edits to protected patchers (`max-agent` and `bootstrap`; session-scoped) |
 | `agent-lock` | | Re-protect infrastructure patchers |
 | `list-selected` | | List selected objects |
 | `encapsulate` | | Move selected objects into subpatcher |
@@ -426,7 +427,7 @@ Commands not in the tables above (`max9cli help <command>` gives each one's synt
 | `dict-names` |  | List all named dicts |
 | `dict-remove` |  | Remove a key from dict |
 | `doc list` |  | List objects by module, prefix, or category |
-| `doc search` |  | Search objects by keyword |
+| `doc search` |  | Search objects by keyword, best matches first (a match in the name ranks above one in the digest, then the body) |
 | `enter-parent` | `ep` | Navigate up via parentpatcher |
 | `get-attrs` | `ga` | Get all object attributes, or one |
 | `get-context` | `ctx` | Show current navigation context |
@@ -457,7 +458,7 @@ Commands not in the tables above (`max9cli help <command>` gives each one's synt
 --full           Complete reference output
 --json           JSON output
 --limit N        Max results for search/list (default: 20)
---db <path>      Database path (default: ~/.local/share/max9cli/max_knowledge.db)
+--db <path>      Database path (default: $XDG_DATA_HOME/max9cli/max_knowledge.db, else ~/.local/share/max9cli/max_knowledge.db)
 --socket <path>  UDS socket (default: max.sock beside the binary if it exists, else ~/.max9cli/max.sock; env: MAX9CLI_SOCKET)
 --session <id>   Session ID override (env: MAX9CLI_SESSION, then the variable MAX9CLI_SESSION_ENV names)
 --no-console-check  Skip the console read after a changing command (env: MAX9CLI_CONSOLE_CHECK=0)
@@ -483,7 +484,7 @@ A spec is a program: its `msgs` and its object text send arbitrary Max messages 
 
 Batch runs with `stop_on_error: true` by default. Failed operations report the index, action, and error message.
 
-`batch --rollback` removes the objects the batch created when an operation fails, then checks they are gone. It refuses, before sending anything, a batch that removal cannot undo (`remove_object`, `disconnect_objects`, `patcher_setattr`, changes to existing objects, cords between existing objects, created objects without a fresh varname).
+`batch --rollback` removes the objects the batch created when an operation fails, then checks they are gone. It checks names with one patch listing per phase, not one request per name. It refuses, before sending anything, a batch that removal cannot undo (`remove_object`, `disconnect_objects`, `patcher_setattr`, changes to existing objects, cords between existing objects, created objects without a fresh varname).
 
 ## Sessions
 
@@ -525,11 +526,17 @@ All text is indexed with SQLite FTS5 for full-text search with BM25 ranking. Sea
 bash smoke_test.sh
 # Opt-in parts that touch things outside the test patcher
 bash smoke_test.sh --with-live --with-network --with-window
-# Go unit tests (no Max needed)
-go test ./...
+# Go unit tests, with the race detector (no Max needed)
+go test -race ./...
+# Agent dispatcher tests in Node's vm against a fake patcher (no Max needed)
+node --test agent/dispatcher_test.mjs
+# max9cli.server tests under AddressSanitizer and UBSan (needs Homebrew LLVM)
+PATH=/opt/homebrew/opt/llvm/bin:$PATH external/build.sh test
+# The code embedded in max-agent.maxpat matches agent/dispatcher.js
+python3 agent/embed_dispatcher.py --check
 ```
 
-The smoke test checks every API class with both exit codes and Max console error detection; it runs with Max in the background (205 checks, 205 pass on 2026-11-27, Max 9.2.1). Known untestable in standalone Max: LiveAPI (needs Ableton).
+The smoke test checks every API class with both exit codes and Max console error detection; it runs with Max in the background (205 checks, 205 pass on 2026-12-09, Max 9.2.1). Known untestable in standalone Max: LiveAPI (needs Ableton). Each bug fixed in the 2026-12 reliability pass has a test that fails on the code before the fix.
 
 ## Limitations
 
@@ -544,7 +551,7 @@ The smoke test checks every API class with both exit codes and Max console error
 - **Multi-value attributes** (colors, ranges, coordinates) are space-separated. The v8 handler auto-splits all-numeric strings into separate args. Text strings with spaces stay whole. Enum string lists for `_parameter_range` are force-split.
 - **M4L patcher attributes** (`is_mpe`, `latency`, `minimum_live_version`, `platform_compatibility`, `external_mpe_tuning_enabled`) only exist on top-level patchers, not subpatchers.
 - **OSC patcher attributes** — `oscprefix` and `oscdefer` work on subpatchers; mode attributes (`oscprefixmode`, `oscreceivemode`, `oscsendmode`) may be top-level only.
-- **Patchcord colour:** `cord-color <src> <out> <dst> <in> r g b [a]` (max9cli.server 0.3.0, in C: the v8 API cannot reach patchlines); saved as the patchline's `color`. Cord midpoints are not settable at runtime (Max reads back its own); write them in the `.maxpat` JSON.
+- **Patchcord colour:** `cord-color <src> <out> <dst> <in> r g b [a]` (max9cli.server 0.3.0, in C: the v8 API cannot reach patchlines); saved as the patchline's `color`. Cord segments are set with `cord-shape`: the patcher accepts `script sendpatchline <src> <out> <dst> <in> lineup|route|midpoints ...` itself, so it needs no external and no window focus (measured 2026-12-09, Max 9.2.1). The Arrange menu's selection commands (Auto Align Cmd-Y, `align_auto`; Align Connections Cmd-Opt-Y; Route Patch Cords Cmd-Shift-Y) go to the patcher view, which neither v8 nor `thispatcher` reaches; `cord-shape` covers the cord ones, and Auto Align (it moves boxes) is not available.
 - **`poly~` / `pfft~` voice edits** last only after `patch save-voice` (inside the voice, after `es`): it writes the voice patcher to its own file and Max reloads every voice from it. Refused for a voice with no file.
 - **`patch save`** writes the patcher's own file and refuses a patcher without one (Max would open a blocking Save dialog); create files with `np`.
 - **No undo integration.** Object creation and wiring bypass Max's undo system. No route exists headless: the patcherview `undo` / `redo` messages did nothing with Max in the background, and Max's undo commands are internal classes with no public API. An undo log kept by max9cli was considered and declined: save the patch before a risky change instead.

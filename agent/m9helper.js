@@ -7,10 +7,13 @@ autowatch = 0;
 const reply = new Global("max9cli_helper");
 
 function snapshot_call(method, args_json) {
+    // One SnapshotAPI per call, freed in finally: it used to be freed only after a successful method call,
+    // so a throwing call or "methods" kept its peer alive.
+    let s = null;
     try {
         const args = args_json ? JSON.parse(args_json) : [];
         if (method === "methods") {
-            const s = new SnapshotAPI("patcher");
+            s = new SnapshotAPI("patcher");
             const names = [];
             let p = s;
             while (p && p !== Object.prototype) {
@@ -20,12 +23,13 @@ function snapshot_call(method, args_json) {
             reply.result = JSON.stringify({ok: true, value: [...new Set(names)].sort()});
             return;
         }
-        const s = new SnapshotAPI("patcher");
+        s = new SnapshotAPI("patcher");
         if (typeof s[method] !== "function") throw new Error("SnapshotAPI has no method " + method);
         const v = s[method](...args);
-        if (typeof s.freepeer === "function") s.freepeer();
         reply.result = JSON.stringify({ok: true, value: v === undefined ? null : v});
     } catch (e) {
         reply.result = JSON.stringify({ok: false, error: String(e && e.message ? e.message : e)});
+    } finally {
+        if (s && typeof s.freepeer === "function") s.freepeer();
     }
 }

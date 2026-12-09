@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"github.com/Cardamien/max9cli/db"
 	"github.com/spf13/cobra"
@@ -31,9 +33,13 @@ var dbInstallCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("source not found: %s", srcPath)
 		}
+		if !srcInfo.Mode().IsRegular() {
+			return fmt.Errorf("source is not a file: %s", srcPath)
+		}
 
-		// Check schema version
-		srcDB, err := sql.Open("sqlite", fmt.Sprintf("file:%s?mode=ro", srcPath))
+		// Check schema version. A URI built field by field keeps ?, # and % in the path part of the name.
+		srcDSN := (&url.URL{Scheme: "file", OmitHost: true, Path: srcPath, RawQuery: "mode=ro"}).String()
+		srcDB, err := sql.Open("sqlite", srcDSN)
 		if err != nil {
 			return fmt.Errorf("cannot open source: %w", err)
 		}
@@ -44,6 +50,10 @@ var dbInstallCmd = &cobra.Command{
 			return fmt.Errorf("cannot read schema version from source: %w", err)
 		}
 		fmt.Printf("Source schema version: %s\n", version)
+		if version != strconv.Itoa(db.ExpectedSchemaVersion) {
+			// installing it would make every lookup fail with "schema version mismatch"
+			return fmt.Errorf("source schema version %s, this max9cli needs %d; not installed", version, db.ExpectedSchemaVersion)
+		}
 
 		// SHA-256 of source
 		srcHash, err := fileHash(srcPath)
@@ -58,8 +68,13 @@ var dbInstallCmd = &cobra.Command{
 			return fmt.Errorf("cannot create directory: %w", err)
 		}
 
-		// Copy to temp file + atomic rename
-		tmpPath := destPath + ".tmp"
+		// Copy to a temp file of its own (two installs at once no longer share one name) + atomic rename
+		tmp, err := os.CreateTemp(destDir, filepath.Base(destPath)+".*.tmp")
+		if err != nil {
+			return fmt.Errorf("cannot create temp file: %w", err)
+		}
+		tmpPath := tmp.Name()
+		tmp.Close()
 		if err := copyFile(srcPath, tmpPath); err != nil {
 			os.Remove(tmpPath)
 			return fmt.Errorf("copy failed: %w", err)
@@ -140,7 +155,10 @@ var dbStatusCmd = &cobra.Command{
 		}
 		defer conn.Close()
 
-		info, _ := os.Stat(path)
+		info, err := os.Stat(path)
+		if err != nil {
+			return fmt.Errorf("database %s: %w", path, err)
+		}
 
 		var version, buildDate string
 		conn.QueryRow("SELECT value FROM metadata WHERE key = 'schema_version'").Scan(&version)
@@ -196,10 +214,11 @@ func copyFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer out.Close()
-
-	_, err = io.Copy(out, in)
-	return err
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close() // a write that fails at close (disk full) must not install a short file
 }
 
 func fileHash(path string) (string, error) {

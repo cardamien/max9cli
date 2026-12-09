@@ -2,49 +2,66 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/Cardamien/max9cli/internal"
 )
 
-// SearchGuides searches articles and tutorials.
+// SearchGuides searches articles and tutorials: tutorials first, then articles, limit in all.
 func SearchGuides(db *sql.DB, query string, limit int) (*internal.SearchResponse, error) {
 	var results []internal.SearchResult
 
 	// Search tutorials
-	rows, err := db.Query(`SELECT id, title, series, description FROM tutorials WHERE title LIKE ? OR description LIKE ? OR content LIKE ? LIMIT ?`,
+	rows, err := db.Query(`SELECT id, title, COALESCE(series, ''), COALESCE(description, '') FROM tutorials WHERE title LIKE ? OR description LIKE ? OR content LIKE ? LIMIT ?`,
 		"%"+query+"%", "%"+query+"%", "%"+query+"%", limit)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var id int64
-			var title, series, desc string
-			rows.Scan(&id, &title, &series, &desc)
-			results = append(results, internal.SearchResult{
-				SourceType: "tutorial",
-				ID:         id,
-				Name:       title,
-				Content:    desc,
-			})
+	if err != nil {
+		return nil, fmt.Errorf("search tutorials: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var title, series, desc string
+		if err := rows.Scan(&id, &title, &series, &desc); err != nil {
+			return nil, fmt.Errorf("search tutorials: %w", err)
 		}
+		results = append(results, internal.SearchResult{
+			SourceType: "tutorial",
+			ID:         id,
+			Name:       title,
+			Content:    desc,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("search tutorials: %w", err)
 	}
 
-	// Search articles
-	rows2, err := db.Query(`SELECT rowid, title, description FROM articles WHERE title LIKE ? OR description LIKE ? OR content LIKE ? LIMIT ?`,
-		"%"+query+"%", "%"+query+"%", "%"+query+"%", limit)
-	if err == nil {
-		defer rows2.Close()
-		for rows2.Next() {
-			var id int64
-			var title, desc string
-			rows2.Scan(&id, &title, &desc)
-			results = append(results, internal.SearchResult{
-				SourceType: "article",
-				ID:         id,
-				Name:       title,
-				Content:    desc,
-			})
+	// Search articles, with what is left of the limit (a negative limit means none, as in SQLite)
+	artLimit := limit
+	if limit >= 0 {
+		artLimit = max(limit-len(results), 0)
+	}
+	rows2, err := db.Query(`SELECT rowid, COALESCE(title, ''), COALESCE(description, '') FROM articles WHERE title LIKE ? OR description LIKE ? OR content LIKE ? LIMIT ?`,
+		"%"+query+"%", "%"+query+"%", "%"+query+"%", artLimit)
+	if err != nil {
+		return nil, fmt.Errorf("search articles: %w", err)
+	}
+	defer rows2.Close()
+	for rows2.Next() {
+		var id int64
+		var title, desc string
+		if err := rows2.Scan(&id, &title, &desc); err != nil {
+			return nil, fmt.Errorf("search articles: %w", err)
 		}
+		results = append(results, internal.SearchResult{
+			SourceType: "article",
+			ID:         id,
+			Name:       title,
+			Content:    desc,
+		})
+	}
+	if err := rows2.Err(); err != nil {
+		return nil, fmt.Errorf("search articles: %w", err)
 	}
 
 	return &internal.SearchResponse{Results: results, Total: len(results), Limit: limit}, nil
@@ -55,19 +72,23 @@ func GetGuideByID(db *sql.DB, guideType string, id int64) (*internal.GuideResult
 	switch guideType {
 	case "tutorial":
 		var g internal.GuideResult
-		err := db.QueryRow(`SELECT id, title, series, description, content FROM tutorials WHERE id = ?`, id).
+		err := db.QueryRow(`SELECT id, title, COALESCE(series, ''), COALESCE(description, ''), COALESCE(content, '') FROM tutorials WHERE id = ?`, id).
 			Scan(&g.ID, &g.Title, &g.Series, &g.Description, &g.Content)
-		if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("tutorial not found: %w", err)
+		} else if err != nil {
+			return nil, fmt.Errorf("tutorial %d: %w", id, err)
 		}
 		g.Type = "tutorial"
 		return &g, nil
 	case "article":
 		var g internal.GuideResult
-		err := db.QueryRow(`SELECT rowid, title, description, content FROM articles WHERE rowid = ?`, id).
+		err := db.QueryRow(`SELECT rowid, COALESCE(title, ''), COALESCE(description, ''), COALESCE(content, '') FROM articles WHERE rowid = ?`, id).
 			Scan(&g.ID, &g.Title, &g.Description, &g.Content)
-		if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("article not found: %w", err)
+		} else if err != nil {
+			return nil, fmt.Errorf("article %d: %w", id, err)
 		}
 		g.Type = "article"
 		return &g, nil

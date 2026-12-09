@@ -96,7 +96,9 @@ func (m *orderedMap) UnmarshalJSON(b []byte) error {
 		if err := dec.Decode(&v); err != nil {
 			return err
 		}
-		m.Keys = append(m.Keys, k)
+		if _, dup := m.Values[k]; !dup { // a repeated key keeps its first place and the last value, as in JSON
+			m.Keys = append(m.Keys, k)
+		}
 		m.Values[k] = v
 	}
 	_, err = dec.Token()
@@ -181,6 +183,9 @@ func (s *Spec) Cords() ([]Cord, error) {
 		if !ok1 || !ok2 || !ok3 || !ok4 {
 			return nil, fmt.Errorf("connection %d: want [\"src\", outlet, \"dst\", inlet], got %v", i, c)
 		}
+		if o < 0 || n < 0 { // a negative port passed the count checks and indexed the port list out of range
+			return nil, fmt.Errorf("connection %d: outlet and inlet must be 0 or more, got %v", i, c)
+		}
 		out = append(out, Cord{src, o, dst, n})
 	}
 	return out, nil
@@ -204,26 +209,40 @@ func ParseSpec(data []byte) (*Spec, error) {
 	if err := dec.Decode(&s); err != nil {
 		return nil, fmt.Errorf("bad spec: %w", err)
 	}
+	if err := checkSpec(&s, ""); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+// checkSpec checks the structure of s and of every nested "patcher" spec; in names the nesting
+// ("in Sub: ") so an error points into the right subpatcher.
+func checkSpec(s *Spec, in string) error {
 	seen := map[string]bool{}
 	for i, o := range s.Objects {
 		if o.Name == "" {
-			return nil, fmt.Errorf("bad spec: object %d has no name", i)
+			return fmt.Errorf("bad spec: %sobject %d has no name", in, i)
 		}
 		if seen[o.Name] {
-			return nil, fmt.Errorf("bad spec: duplicate object name %q", o.Name)
+			return fmt.Errorf("bad spec: %sduplicate object name %q", in, o.Name)
 		}
 		seen[o.Name] = true
 		if len(o.TextTokens()) == 0 {
-			return nil, fmt.Errorf("bad spec: object %q has no text", o.Name)
+			return fmt.Errorf("bad spec: %sobject %q has no text", in, o.Name)
 		}
 		if o.Pos != nil && len(o.Pos) != 2 {
-			return nil, fmt.Errorf("bad spec: object %q pos must be [x, y]", o.Name)
+			return fmt.Errorf("bad spec: %sobject %q pos must be [x, y]", in, o.Name)
+		}
+		if o.Patcher != nil {
+			if err := checkSpec(o.Patcher, in+"in "+o.Name+": "); err != nil {
+				return err
+			}
 		}
 	}
 	if _, err := s.Cords(); err != nil {
-		return nil, fmt.Errorf("bad spec: %w", err)
+		return fmt.Errorf("bad spec: %s%w", in, err)
 	}
-	return &s, nil
+	return nil
 }
 
 // sbaOp is a box attribute sent outside the batch (box_via "sba").

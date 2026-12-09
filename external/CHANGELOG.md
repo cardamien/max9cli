@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.3 - 2026-12-09
+
+- A reply it cannot build or queue (out of memory) closes that client instead of leaving it waiting.
+- Pending replies are answered in request order and capped at 4,096 per client.
+- Request chunking no longer cuts inside a run of UTF-8 continuation bytes.
+- A large reply is sent from a per-client offset instead of moving the unsent rest after each partial send: 2,054 to 210 ms for a 32 MB reply.
+- `test/core_test.c` adds a 20,000-request pipelined burst and a 32 MB reply.
+
 ## 0.3.2 - 2026-12-08
 
 - A request whose next 16,000 bytes are all UTF-8 continuation bytes no longer hangs Max: the chunking loop wrote past its atom array without end. A chunk with no sequence start in reach is now cut at 16,000 bytes, and the loop never writes more atoms than it allocated. `test/request_test.c` covers it without Max.

@@ -256,7 +256,8 @@ check "get-context (in sub)" $M get-context
 check "add-io inlet" $M add-io 50 50 inlet --varname nav_in
 check "add-io outlet" $M add-io 50 150 outlet --varname nav_out
 check "exit-sub" $M exit-sub
-check "enter-parent (at root)" $M enter-parent
+# At root there is no parent: since Phase 2 the agent reports it instead of a silent success.
+EXPECT_FAIL=1 check "enter-parent (at root, expect err)" $M enter-parent
 
 # ============================================
 echo ""

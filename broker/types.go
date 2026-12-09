@@ -58,7 +58,7 @@ type Broker struct {
 	// Downstream (Max)
 	maxConnMu  sync.Mutex // serializes requests on the health monitor's connection
 	socketPath string
-	health     *HealthMonitor
+	health     *HealthMonitor // guarded by mu; nil before ConnectToMax
 
 	// Transactions (patcher locks; not enforced on forwarded requests)
 	txManager *TxManager
@@ -69,6 +69,7 @@ type Broker struct {
 	idleTimeout time.Duration
 
 	// Lifecycle
-	listener net.Listener
+	listener net.Listener // guarded by mu
 	done     chan struct{}
+	stopOnce sync.Once
 }

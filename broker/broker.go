@@ -5,11 +5,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -36,13 +38,13 @@ func IsStalePID(path string) bool {
 	if err != nil {
 		return false // no file = not stale
 	}
-	pid, err := strconv.Atoi(string(data))
-	if err != nil {
-		return true // corrupt file = stale
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		return true // corrupt file = stale; kill(0 or -n) would probe a process group, not the broker
 	}
-	// Signal 0 checks if process exists without sending a signal
+	// Signal 0 checks if process exists without sending a signal. EPERM: it exists, owned by another user.
 	err = syscall.Kill(pid, 0)
-	return err != nil
+	return err != nil && err != syscall.EPERM
 }
 
 // CleanStalePID removes the PID file if it refers to a dead process. Returns true if cleaned.
@@ -60,8 +62,8 @@ func ReadPID(path string) int {
 	if err != nil {
 		return 0
 	}
-	pid, err := strconv.Atoi(string(data))
-	if err != nil {
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
 		return 0
 	}
 	return pid
@@ -128,30 +130,42 @@ func (b *Broker) Listen() error {
 		ln.Close()
 		return err
 	}
+	b.mu.Lock()
 	b.listener = ln
-	go b.acceptLoop()
+	b.mu.Unlock()
+	go b.acceptLoop(ln)
 	return nil
 }
 
-// Stop shuts down the broker.
+// Stop shuts down the broker. Safe to call more than once (serve calls it on a signal and on exit).
 func (b *Broker) Stop() {
-	close(b.done)
-	if b.listener != nil {
-		b.listener.Close()
-	}
-	b.mu.Lock()
-	for _, agent := range b.agents {
-		agent.Conn.Close()
-	}
-	b.mu.Unlock()
-	if b.health != nil {
-		b.health.Close()
-	}
+	b.stopOnce.Do(func() {
+		close(b.done)
+		b.mu.Lock()
+		ln, health := b.listener, b.health
+		for _, agent := range b.agents {
+			agent.Conn.Close()
+		}
+		b.mu.Unlock()
+		if ln != nil {
+			ln.Close()
+		}
+		if health != nil {
+			health.Close()
+		}
+	})
 }
 
-func (b *Broker) acceptLoop() {
+// healthMonitor returns the Max connection holder, nil before ConnectToMax.
+func (b *Broker) healthMonitor() *HealthMonitor {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.health
+}
+
+func (b *Broker) acceptLoop(ln net.Listener) {
 	for {
-		conn, err := b.listener.Accept()
+		conn, err := ln.Accept()
 		if err != nil {
 			select {
 			case <-b.done:
@@ -171,8 +185,11 @@ func (b *Broker) acceptLoop() {
 
 // ConnectToMax creates a HealthMonitor and establishes the UDS connection to Max.
 func (b *Broker) ConnectToMax() error {
-	b.health = NewHealthMonitor(b.socketPath)
-	return b.health.Connect()
+	h := NewHealthMonitor(b.socketPath)
+	b.mu.Lock()
+	b.health = h
+	b.mu.Unlock()
+	return h.Connect()
 }
 
 // handleAgent processes messages from a single agent connection.
@@ -181,7 +198,9 @@ func (b *Broker) handleAgent(conn net.Conn) {
 	defer b.handleAgentDisconnect(conn)
 
 	scanner := bufio.NewScanner(conn)
-	scanner.Buffer(make([]byte, 4*1024*1024), 4*1024*1024)
+	// Start small and grow to the same 4 MiB cap: an eager 4 MiB per agent connection cost 4 MiB for every
+	// short-lived CLI call.
+	scanner.Buffer(make([]byte, 0, 64*1024), 4<<20)
 
 	for scanner.Scan() {
 		line := scanner.Bytes()
@@ -202,6 +221,9 @@ func (b *Broker) handleAgent(conn net.Conn) {
 			// Treat as a raw Max request and forward it.
 			b.forwardToMax(conn, line)
 		}
+	}
+	if errors.Is(scanner.Err(), bufio.ErrTooLong) {
+		sendErrorToAgent(conn, "", "request line over 4 MiB; closing the connection")
 	}
 }
 
@@ -295,8 +317,11 @@ func (b *Broker) forwardToMax(conn net.Conn, raw []byte) {
 	delete(req, "agent_id")
 	delete(req, "patcher")
 
-	// Replies are matched to requests by id: a request without a string id gets one.
-	id, _ := req["id"].(string)
+	// Replies are matched to requests by id: a request without a string id gets one. A client id of
+	// another kind (a number, null, "") is put back on the reply, so the client can still match it.
+	origID, hadID := req["id"]
+	id, _ := origID.(string)
+	restoreID := hadID && id == ""
 	if id == "" {
 		id = newRequestID()
 		req["id"] = id
@@ -308,41 +333,78 @@ func (b *Broker) forwardToMax(conn net.Conn, raw []byte) {
 		return
 	}
 
-	// Serialize access to Max so requests don't interleave.
+	line, errMsg := b.exchangeWithMax(id, cleaned)
+	if errMsg != "" {
+		if restoreID {
+			sendErrorToAgentID(conn, origID, errMsg)
+		} else {
+			sendErrorToAgent(conn, id, errMsg)
+		}
+		return
+	}
+	if restoreID {
+		var reply map[string]json.RawMessage
+		if raw, err := json.Marshal(origID); err == nil && json.Unmarshal(line, &reply) == nil {
+			reply["id"] = raw
+			if data, err := json.Marshal(reply); err == nil {
+				line = append(data, '\n')
+			}
+		}
+	}
+	// Forward the response to the agent, outside maxConnMu so a slow agent cannot stall the others.
+	conn.SetWriteDeadline(time.Now().Add(maxIOTimeout))
+	if _, err := conn.Write(line); err != nil {
+		conn.Close()
+	}
+}
+
+// maxIOTimeout bounds one write to Max, the wait for its reply, and the write back to the agent.
+const maxIOTimeout = 30 * time.Second
+
+// exchangeWithMax sends one request line to Max and returns Max's reply line for id, or an error
+// message. maxConnMu serializes requests so they do not interleave on the one connection. A write
+// failure or a broken read closes the Max connection, so later requests fail at once with "not
+// connected to Max"; a read timeout keeps it (a late reply is dropped by id below).
+func (b *Broker) exchangeWithMax(id string, request []byte) ([]byte, string) {
+	health := b.healthMonitor()
+	if health == nil {
+		return nil, "not connected to Max"
+	}
 	b.maxConnMu.Lock()
 	defer b.maxConnMu.Unlock()
 
-	maxConn := b.health.Conn()
-	if maxConn == nil {
-		sendErrorToAgent(conn, "", "not connected to Max")
-		return
+	maxConn, reader := health.Conn(), health.Reader()
+	if maxConn == nil || reader == nil {
+		return nil, "not connected to Max"
 	}
 
-	// Write request to Max.
-	if _, err := maxConn.Write(append(cleaned, '\n')); err != nil {
-		sendErrorToAgent(conn, "", fmt.Sprintf("write to Max: %v", err))
-		return
+	maxConn.SetWriteDeadline(time.Now().Add(maxIOTimeout))
+	_, err := maxConn.Write(append(request, '\n'))
+	maxConn.SetWriteDeadline(time.Time{})
+	if err != nil {
+		health.Close()
+		return nil, fmt.Sprintf("write to Max: %v", err)
 	}
 
 	// Read Max's replies on the connection's one reader until the one for this id. A reply to an
 	// earlier request that timed out arrives late on the same connection: it is dropped, never
 	// handed to this request.
-	reader := b.health.Reader()
-	maxConn.SetReadDeadline(time.Now().Add(30 * time.Second))
+	maxConn.SetReadDeadline(time.Now().Add(maxIOTimeout))
 	defer maxConn.SetReadDeadline(time.Time{})
 	for {
 		line, err := reader.ReadBytes('\n')
 		if err != nil {
-			sendErrorToAgent(conn, id, "no response from Max")
-			return
+			var ne net.Error
+			if !(errors.As(err, &ne) && ne.Timeout()) {
+				health.Close()
+			}
+			return nil, "no response from Max"
 		}
 		var head struct {
 			ID string `json:"id"`
 		}
 		if json.Unmarshal(line, &head) == nil && head.ID == id {
-			// Forward the response verbatim to the agent.
-			conn.Write(line)
-			return
+			return line, ""
 		}
 	}
 }
@@ -370,6 +432,11 @@ func (b *Broker) handleAgentDisconnect(conn net.Conn) {
 
 // sendErrorToAgent writes a JSON error response back to an agent connection.
 func sendErrorToAgent(conn net.Conn, id string, errMsg string) {
+	sendErrorToAgentID(conn, id, errMsg)
+}
+
+// sendErrorToAgentID is sendErrorToAgent for an id of any JSON kind.
+func sendErrorToAgentID(conn net.Conn, id any, errMsg string) {
 	resp := map[string]any{
 		"id":      id,
 		"success": false,

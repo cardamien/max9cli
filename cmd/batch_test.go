@@ -3,6 +3,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -325,5 +326,24 @@ func TestAddChainAndManyFailWithoutJSON(t *testing.T) {
 	f = newFakeMax()
 	if _, err := runCLI(t, f, "am", "--spec", "bogus 1 2 --varname z"); err == nil {
 		t.Fatal("am with a failing add must return an error")
+	}
+}
+
+// --rollback checks existence with one listing per phase, not one get_boxtext per name (3N+2 round trips).
+func TestBatchRollbackRoundTrips(t *testing.T) {
+	f := newFakeMax("existing_a")
+	var ops []string
+	for i := 0; i < 10; i++ {
+		ops = append(ops, fmt.Sprintf(`{"action":"add_object","params":{"obj_type":"t","position":[0,0],"varname":"n%d"}}`, i))
+	}
+	ops = append(ops, `{"action":"add_object","params":{"obj_type":"bogus","position":[0,0],"varname":"bad"}}`)
+	if _, err := runCLI(t, f, "batch", "--rollback", "--file", writeTemp(t, "r.json", "["+strings.Join(ops, ",")+"]")); err == nil {
+		t.Fatal("expected the failed batch to report an error")
+	}
+	if !reflect.DeepEqual(f.names(), []string{"existing_a"}) {
+		t.Fatalf("created objects must be removed; objects = %v", f.names())
+	}
+	if n := len(f.actions()); n > 5 {
+		t.Fatalf("%d round trips for 11 planned objects, want at most 5: %v", n, f.actions())
 	}
 }

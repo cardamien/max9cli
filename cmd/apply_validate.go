@@ -30,15 +30,17 @@ type Finding struct {
 var blockingCodes = map[string]bool{"E-INLET": true, "E-OUTLET": true, "E-CONN": true}
 
 var (
-	vLegacy  = map[string]string{"js": "v8", "jsui": "v8ui", "codebox": "v8.codebox"}
-	vMinArgs = map[string]int{"biquad~": 5, "mc.biquad~": 5, "scale~": 4, "mc.scale~": 4, "zmap": 4, "stutter~": 4,
-		"mc.stutter~": 4, "matrix~": 2, "mc.matrix~": 2, "mcs.matrix~": 2, "router": 2, "split": 2,
-		"thresh~": 2, "udpsend": 2, "poly~": 1, "mc.poly~": 1, "pfft~": 1, "mc.pfft~": 1, "buffer~": 1,
-		"polybuffer~": 1, "groove~": 1, "play~": 1, "wave~": 1, "record~": 1, "index~": 1, "peek~": 1,
-		"poke~": 1, "lookup~": 1, "2d.wave~": 1, "buffir~": 1, "stretch~": 1, "send~": 1, "receive~": 1}
-	vLiveParam = setOf("live.dial", "live.slider", "live.numbox", "live.toggle", "live.text", "live.button", "live.tab",
-		"live.menu", "live.grid", "live.step", "live.gain~", "live.meter~", "live.param~")
-	vAbbrev = map[string]string{"t": "trigger", "b": "bangbang", "sel": "select", "i": "int", "f": "float", "s": "send",
+	vLegacy = map[string]string{"js": "v8", "jsui": "v8ui", "codebox": "v8.codebox"}
+	// One table with ao's validator (validate.go): this copy had drifted to 33 of its 46 classes.
+	vMinArgs = func() map[string]int {
+		m := map[string]int{}
+		for k, r := range minRequiredArgs {
+			m[k] = r.min
+		}
+		return m
+	}()
+	vLiveParam = liveParameterObjects
+	vAbbrev    = map[string]string{"t": "trigger", "b": "bangbang", "sel": "select", "i": "int", "f": "float", "s": "send",
 		"r": "receive", "v": "value", "p": "patcher", "del": "delay"}
 	// _parameter_* names are not in the DB; taken from the valueof keys of saved patches.
 	vParamAttrs = func() map[string]bool {
@@ -95,6 +97,7 @@ type validatorDB struct {
 	cache   map[string]*objInfo
 	jbox    map[string]bool
 	version string
+	cloaded map[string]bool // classes whose corpus rows are in cio and ccls
 }
 
 func newValidatorDB(conn *sql.DB) *validatorDB {

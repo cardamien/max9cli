@@ -10,7 +10,7 @@ import (
 
 // LookupObject returns all matching objects by name, optionally filtered by module.
 func LookupObject(db *sql.DB, name string, module string) ([]internal.ObjectResult, error) {
-	query := `SELECT o.name, o.module, o.category, o.digest, o.description_text,
+	query := `SELECT o.name, o.module, COALESCE(o.category, ''), COALESCE(o.digest, ''), COALESCE(o.description_text, ''),
 		COALESCE(o.inlets, '[]'), COALESCE(o.outlets, '[]'),
 		COALESCE(o.arguments, '[]'), COALESCE(o.attributes, '[]'),
 		COALESCE(o.methods, '[]'), COALESCE(o.seealso, '[]'),
@@ -49,6 +49,9 @@ func LookupObject(db *sql.DB, name string, module string) ([]internal.ObjectResu
 		}
 		results = append(results, r)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("object lookup: %w", err)
+	}
 	return results, nil
 }
 
@@ -75,11 +78,15 @@ func SplitRNBO(results []internal.ObjectResult) ([]internal.ObjectResult, []stri
 // SearchObjects performs FTS5 search on objects.
 func SearchObjects(db *sql.DB, query string, limit int) (*internal.SearchResponse, error) {
 	ftsQuery := sanitizeFTS(query)
+	if ftsQuery == "" {
+		return &internal.SearchResponse{Limit: limit}, nil
+	}
 
+	// Best matches first, a match in the name over the digest over the body. Without ORDER BY the rows came in
+	// rowid order and LIMIT kept whichever came first: "filter" listed change, console, stripnote.
 	rows, err := db.Query(
-		`SELECT name, module, digest FROM objects WHERE rowid IN (
-			SELECT rowid FROM objects_fts WHERE objects_fts MATCH ?
-		) LIMIT ?`, ftsQuery, limit)
+		`SELECT o.name, o.module, COALESCE(o.digest, '') FROM objects_fts JOIN objects o ON o.rowid = objects_fts.rowid
+		WHERE objects_fts MATCH ? ORDER BY bm25(objects_fts, 10.0, 5.0, 1.0) LIMIT ?`, ftsQuery, limit)
 	if err != nil {
 		return nil, fmt.Errorf("search objects: %w", err)
 	}
@@ -89,7 +96,7 @@ func SearchObjects(db *sql.DB, query string, limit int) (*internal.SearchRespons
 	for rows.Next() {
 		var name, module, digest string
 		if err := rows.Scan(&name, &module, &digest); err != nil {
-			continue
+			return nil, fmt.Errorf("search objects: %w", err)
 		}
 		results = append(results, internal.SearchResult{
 			SourceType: "object",
@@ -97,9 +104,14 @@ func SearchObjects(db *sql.DB, query string, limit int) (*internal.SearchRespons
 			Content:    digest,
 		})
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("search objects: %w", err)
+	}
 
 	var total int
-	db.QueryRow(`SELECT COUNT(*) FROM objects_fts WHERE objects_fts MATCH ?`, ftsQuery).Scan(&total)
+	if err := db.QueryRow(`SELECT COUNT(*) FROM objects_fts WHERE objects_fts MATCH ?`, ftsQuery).Scan(&total); err != nil {
+		return nil, fmt.Errorf("search objects: %w", err)
+	}
 
 	return &internal.SearchResponse{Results: results, Total: total, Limit: limit}, nil
 }
@@ -129,11 +141,13 @@ func ListObjects(db *sql.DB, module, prefix, category string, limit int) (*inter
 	where := strings.Join(conditions, " AND ")
 
 	var total int
-	db.QueryRow("SELECT COUNT(*) FROM objects WHERE "+where, args...).Scan(&total)
+	if err := db.QueryRow("SELECT COUNT(*) FROM objects WHERE "+where, args...).Scan(&total); err != nil {
+		return nil, fmt.Errorf("list objects: %w", err)
+	}
 
 	args = append(args, limit)
 	rows, err := db.Query(
-		"SELECT name, module, digest FROM objects WHERE "+where+" ORDER BY name LIMIT ?", args...)
+		"SELECT name, module, COALESCE(digest, '') FROM objects WHERE "+where+" ORDER BY name LIMIT ?", args...)
 	if err != nil {
 		return nil, fmt.Errorf("list objects: %w", err)
 	}
@@ -142,24 +156,104 @@ func ListObjects(db *sql.DB, module, prefix, category string, limit int) (*inter
 	var results []internal.SearchResult
 	for rows.Next() {
 		var name, module, digest string
-		rows.Scan(&name, &module, &digest)
+		if err := rows.Scan(&name, &module, &digest); err != nil {
+			return nil, fmt.Errorf("list objects: %w", err)
+		}
 		results = append(results, internal.SearchResult{
 			SourceType: "object",
 			Name:       fmt.Sprintf("%s (%s)", name, module),
 			Content:    digest,
 		})
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list objects: %w", err)
+	}
 
 	return &internal.SearchResponse{Results: results, Total: total, Limit: limit}, nil
 }
 
-// sanitizeFTS wraps terms containing ~ in quotes for FTS5 compatibility.
+// sanitizeFTS turns free text into an FTS5 query that cannot be a syntax error. A word made only of
+// FTS5 bareword characters stays as is; any other word (cycle~, a-b, x.y, name:foo, (, ^) becomes a
+// quoted string, which FTS5 tokenizes like the indexed text. A trailing * stays a prefix query. A
+// "quoted phrase" is kept. AND, OR and NOT stay operators between two terms and are dropped elsewhere.
+// Returns "" when nothing searchable is left; callers then return no results.
 func sanitizeFTS(query string) string {
-	words := strings.Fields(query)
-	for i, w := range words {
-		if strings.Contains(w, "~") && !strings.HasPrefix(w, "\"") {
-			words[i] = fmt.Sprintf(`"%s"`, w)
+	type tok struct {
+		s  string
+		op bool
+	}
+	var toks []tok
+	for i := 0; i < len(query); {
+		c := query[i]
+		switch {
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+			i++
+		case c == '"':
+			inner := query[i+1:] // an unclosed quote runs to the end
+			i = len(query)
+			if end := strings.IndexByte(inner, '"'); end >= 0 {
+				i = len(query) - len(inner) + end + 1
+				inner = inner[:end]
+			}
+			star := i < len(query) && query[i] == '*'
+			if star {
+				i++
+			}
+			if strings.TrimSpace(inner) != "" {
+				toks = append(toks, tok{s: ftsString(inner, star)})
+			}
+		default:
+			j := i
+			for j < len(query) && !strings.ContainsRune(" \t\n\r\"", rune(query[j])) {
+				j++
+			}
+			w := query[i:j]
+			i = j
+			if w == "AND" || w == "OR" || w == "NOT" {
+				toks = append(toks, tok{s: w, op: true})
+				continue
+			}
+			base := strings.TrimRight(w, "*")
+			if base == "" {
+				continue
+			}
+			star := base != w
+			if isFTSBareword(base) && base != "NEAR" {
+				if star {
+					base += "*"
+				}
+				toks = append(toks, tok{s: base})
+			} else {
+				toks = append(toks, tok{s: ftsString(base, star)})
+			}
 		}
 	}
-	return strings.Join(words, " ")
+	var out []string
+	for k, t := range toks {
+		if t.op && (len(out) == 0 || toks[k-1].op || k+1 >= len(toks) || toks[k+1].op) {
+			continue // an operator needs a term on each side
+		}
+		out = append(out, t.s)
+	}
+	return strings.Join(out, " ")
+}
+
+// ftsString quotes s as an FTS5 string ("" escapes a quote), with * after it for a prefix query.
+func ftsString(s string, star bool) string {
+	q := `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+	if star {
+		q += "*"
+	}
+	return q
+}
+
+// isFTSBareword reports whether s is an FTS5 bareword: ASCII letters, digits, _, and non-ASCII bytes.
+func isFTSBareword(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c >= 0x80) {
+			return false
+		}
+	}
+	return true
 }

@@ -24,7 +24,7 @@ var bufInfoCmd = &cobra.Command{
 var bufPeekCmd = &cobra.Command{
 	Use:   "peek <name> <channel> <frame>",
 	Short: "Read a sample value",
-	Args:  cobra.ExactArgs(3),
+	Args:  cobra.MatchAll(cobra.ExactArgs(3), intArgs(1, 2)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		resp, err := sendPatch("buffer_peek", map[string]any{
 			"name": args[0], "channel": parseInt(args[1]), "frame": parseInt(args[2]),
@@ -37,7 +37,7 @@ var bufPeekCmd = &cobra.Command{
 var bufPokeCmd = &cobra.Command{
 	Use:   "poke <name> <channel> <frame> <value>",
 	Short: "Write a sample value",
-	Args:  cobra.ExactArgs(4),
+	Args:  cobra.MatchAll(cobra.ExactArgs(4), intArgs(1, 2), floatArgs(3)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		resp, err := sendPatch("buffer_poke", map[string]any{
 			"name": args[0], "channel": parseInt(args[1]),

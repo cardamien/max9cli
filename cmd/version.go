@@ -13,7 +13,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const CLIVersion = "0.11.0"
+const CLIVersion = "0.12.0"
 
 // defaultMaxApp is the Max bundle whose version the database should match.
 // MAX9CLI_MAX_APP overrides it.
@@ -102,11 +102,12 @@ var versionCmd = &cobra.Command{
 		for _, l := range lines {
 			fmt.Println(l)
 		}
+		// --check promises exit 1; a plain error exited 2, the code for a failed call
 		if check, _ := cmd.Flags().GetBool("check"); check && !ok {
-			return fmt.Errorf("knowledge database does not match the installed Max")
+			return &exitCodeError{code: 1, msg: "knowledge database does not match the installed Max"}
 		}
 		if check, _ := cmd.Flags().GetBool("check"); check && !agentOK {
-			return fmt.Errorf("the running agent does not match agent/dispatcher.js")
+			return &exitCodeError{code: 1, msg: "the running agent does not match agent/dispatcher.js"}
 		}
 		return nil
 	},

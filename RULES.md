@@ -63,8 +63,8 @@ Before creating, connecting, or messaging an unfamiliar object, ask the install 
 | `ga` | `ga <varname> [attr]` | `ga osc frequency` |
 | `msg` | `msg <varname> <message> [args...] [--inlet N]` | `msg poly1 note 60 127`; `msg Add --inlet 1 10` |
 | `rt` / `rc` | `rt <var> <args>` and `rc <var> <args>` are the same command: rebuild with new arguments (never the class: `rt osc "cycle~ 220"` is refused), keeping cords, also to unnamed boxes; the reply's `lost_cords` counts any the new text cannot take | `rt osc 220 0.5` |
-| `es` / `xs` / `cs` | enter / exit a subpatcher; `cs <x> <y> <name> [--varname]` creates one | `es poly1` |
-| `add-io` | `add-io <x> <y> <type> [--comment] [--varname]` | `add-io 50 50 inlet~ --comment "audio in" --varname in1` |
+| `es` / `xs` / `create-sub` | enter / exit a subpatcher; `create-sub <x> <y> <name> [--varname]` creates one | `es poly1` |
+| `add-io` | `add-io <x> <y> <type> [--comment] [--varname]` | `add-io 50 50 inlet --comment "audio in" --varname in1` (no `inlet~`: an inlet carries signal when a signal is wired to it) |
 | `apply` | `apply <spec.json> [--save]` builds a whole spec in one batch and proves it | section 7 |
 
 - `--varname` on every object you will reference; prefix with the scope inside subpatchers (`v_`, `fx_`): `obj-3` in a subpatcher is not `obj-3` in the parent. Quote varnames with spaces (`co "cycle 440_e5d5" 0 gain 0`).

@@ -35,6 +35,9 @@ func (r *Registry) Register(agentID, sessionID, scopeMode, patcherScope string, 
 
 	if scopeMode != "readonly" {
 		for _, existing := range r.agents {
+			if existing.AgentID == agentID {
+				continue // re-registering replaces this agent's own entry; it cannot conflict with itself
+			}
 			if !patchersOverlap(existing.PatcherScope, existing.PatcherTree, patcherScope, patcherTree) {
 				continue
 			}
@@ -116,7 +119,7 @@ func (r *Registry) PatcherTree(agentID string) []string {
 	if !ok {
 		return nil
 	}
-	return entry.PatcherTree
+	return append([]string(nil), entry.PatcherTree...) // a copy: callers read it outside the lock
 }
 
 func patchersOverlap(scope1 string, tree1 []string, scope2 string, tree2 []string) bool {

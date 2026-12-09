@@ -17,9 +17,15 @@ var serveCmd = &cobra.Command{
 	Short: "Start the max9cli broker daemon",
 	Long:  "Starts a persistent broker that manages the Max socket connection and coordinates multi-agent access.",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		home, _ := os.UserHomeDir()
-		pidDir := filepath.Join(home, ".max9cli")
-		pidFile := filepath.Join(pidDir, "broker.pid")
+		pidFile, err := brokerPIDFile()
+		if err != nil {
+			return err
+		}
+		// Catch signals before anything is created: a SIGTERM during the 5 s Max dial left the socket
+		// and the PID file behind.
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+		defer signal.Stop(sig)
 
 		// Check for existing broker
 		if !broker.IsStalePID(pidFile) && broker.ReadPID(pidFile) > 0 {
@@ -48,8 +54,6 @@ var serveCmd = &cobra.Command{
 		fmt.Fprintf(os.Stderr, "max9cli broker listening on %s\n", listenPath)
 
 		// Wait for signal
-		sig := make(chan os.Signal, 1)
-		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 		<-sig
 
 		fmt.Fprintln(os.Stderr, "broker shutting down...")
@@ -57,6 +61,16 @@ var serveCmd = &cobra.Command{
 		broker.RemovePIDFile(pidFile)
 		return nil
 	},
+}
+
+// brokerPIDFile is ~/.max9cli/broker.pid. Without a home folder it is an error: the path used to
+// become the relative .max9cli/broker.pid in whatever folder the command ran in.
+func brokerPIDFile() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return "", fmt.Errorf("cannot find the home folder for the broker PID file: %v", err)
+	}
+	return filepath.Join(home, ".max9cli", "broker.pid"), nil
 }
 
 func init() {

@@ -67,6 +67,12 @@ int main(void) {
 	memset(b, 0x80, len);
 	run("continuation bytes from the start", b, len, 0);
 
+	// lead bytes every M9C_CHUNK / 2 + 1 inside continuation runs: an unbounded back-off cut every chunk in half,
+	// needed twice the atoms it had, and dropped the end of the request.
+	memset(b, 0x80, len);
+	for (size_t i = 1; i < len; i += M9C_CHUNK / 2 + 1) b[i] = (char)0xC3;
+	run("lead bytes deep inside continuation runs", b, len, 0);
+
 	free(b);
 	printf("%s: %d checks, %d failed\n", fails ? "FAIL" : "PASS", checks, fails);
 	return fails != 0;
