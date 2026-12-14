@@ -297,6 +297,10 @@ func TestAutoConsoleHostOnlyAndOwnedQuery(t *testing.T) {
 func TestDBCommandsAndOfflineKnowledgeCLI(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	// F-1: with XDG_DATA_HOME or MAX9CLI_DB set by the caller, "db install" below replaced the caller's
+	// real database with the fixture. Both are cleared so every path resolves under the temporary HOME.
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("MAX9CLI_DB", "")
 	dbPath := seedCmdTestDB(t)
 	f := newFakeMax()
 
@@ -304,6 +308,9 @@ func TestDBCommandsAndOfflineKnowledgeCLI(t *testing.T) {
 	out, err := runCLI(t, f, "db", "install", dbPath)
 	if err != nil || !strings.Contains(out, "Installed:") {
 		t.Fatalf("db install: out=%q err=%v", out, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".local", "share", "max9cli", "max_knowledge.db")); err != nil {
+		t.Fatalf("db install must write under the temporary HOME: %v", err)
 	}
 	out, err = runCLI(t, f, "db", "verify")
 	if err != nil || !strings.Contains(out, "Status: OK") {

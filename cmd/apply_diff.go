@@ -83,6 +83,26 @@ func parseReadback(result any) readback {
 // DiffReadback compares the spec with an `ls` readback. Positions only warn: add_object moves a box
 // that would overlap another (four false failures on clean builds when positions failed), and no task criterion
 // checks positions.
+//
+// isUIClass: a box class that is its own maxclass and whose box text is content, not creation text.
+func isUIClass(c string) bool { return strings.HasPrefix(c, "live.") || contentBoxes[c] }
+
+// reportedAs: UI classes whose box Max reports under another maxclass (Max 9.2.1, checked live on every
+// class in contentBoxes and 18 live.* classes).
+var reportedAs = map[string]string{"flonum": "number", "mc.gain~": "gain~"}
+
+// classConflict reports whether a box of maxclass mc cannot be the object the spec declares with class cls,
+// when one of the two is a UI class. The box text of a UI box is its content, so the text comparison is
+// skipped for it and never showed that a live.dial sat where the spec wants a live.slider. Object boxes are
+// left to the text comparison: Max reports their class under its internal name ("times~" for [*~]), and a
+// listing without a real class says "newobj".
+func classConflict(cls, mc string) bool {
+	if mc == "" || mc == cls || reportedAs[cls] == mc {
+		return false
+	}
+	return isUIClass(mc) || (isUIClass(cls) && mc != "newobj")
+}
+
 func DiffReadback(s *Spec, result any, full bool) []Mismatch {
 	rb := parseReadback(result)
 	var out []Mismatch
@@ -101,7 +121,9 @@ func DiffReadback(s *Spec, result any, full bool) []Mismatch {
 		textual := b["text"] != nil && got != "" && got != "<nil>"
 		// UI boxes report their content as box text (a number box reads "0", a comment its words)
 		skip := strings.HasPrefix(mc, "live.") || contentBoxes[mc] || contentBoxes[cls]
-		if textual && !skip && want != got {
+		if classConflict(cls, mc) {
+			out = append(out, Mismatch{Kind: "CLASS", Msg: fmt.Sprintf("%s: spec %s, Max %s", o.Name, cls, mc)})
+		} else if textual && !skip && want != got {
 			out = append(out, Mismatch{Kind: "TEXT", Msg: fmt.Sprintf("%s: spec %q, Max %q", o.Name, want, got)})
 		}
 		if o.Pos != nil && !o.Existing {

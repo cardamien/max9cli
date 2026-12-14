@@ -2,7 +2,7 @@
 
 Drive a running Max 9 from the terminal: create, wire, configure and check patches, and look up what the installed Max says about any object. Built for coding agents as much as for people. MIT licensed, macOS only, by cardamien. Not affiliated with Cycling '74 or Ableton.
 
-**Version:** 0.12.0 (agent 0.12.0, max9cli.server 0.3.3) | **Go:** 1.26.1+ | **Requires:** Max 9 on macOS
+**Version:** 0.12.1 (agent 0.12.1, max9cli.server 0.3.3) | **Go:** 1.26.1+ | **Requires:** Max 9 on macOS
 
 Working rules for agents: `RULES.md` (the short core), then the topic file its section 8 names (`rules/`). Changes: `CHANGELOG.md`.
 

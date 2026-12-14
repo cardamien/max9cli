@@ -4,6 +4,8 @@ package transport
 import (
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 )
 
@@ -122,5 +124,107 @@ func TestSessionEnvNameFromConf(t *testing.T) {
 	}
 	if got := confValue(filepath.Join(t.TempDir(), "none"), "session_env"); got != "" {
 		t.Fatalf("missing file gave %q", got)
+	}
+}
+
+// staff-audit P1.8: the shared session file, for findings F-26 and F-27.
+
+func TestGetOrCreateSessionID_EmptyFileGetsANewID(t *testing.T) {
+	clearSessionEnv(t)
+	sessionFile := filepath.Join(t.TempDir(), "session")
+	os.WriteFile(sessionFile, []byte(" \n"), 0o644)
+	id := GetOrCreateSessionID("", sessionFile)
+	if !strings.HasPrefix(id, "sess_") {
+		t.Fatalf("id %q", id)
+	}
+	if again := GetOrCreateSessionID("", sessionFile); again != id {
+		t.Fatalf("second call %q, want %q", again, id)
+	}
+}
+
+func TestGetOrCreateSessionID_CreatesTheFolder(t *testing.T) {
+	clearSessionEnv(t)
+	sessionFile := filepath.Join(t.TempDir(), "a", "b", "session")
+	id := GetOrCreateSessionID("", sessionFile)
+	if data, err := os.ReadFile(sessionFile); err != nil || string(data) != id {
+		t.Fatalf("file %q, %v; want %q", data, err, id)
+	}
+}
+
+func TestSessionFileThatCannotBeWritten(t *testing.T) {
+	clearSessionEnv(t)
+	// F-26: when the ID cannot be stored (here a directory sits at the file's path), the strict
+	// functions return an error; the older ones still return a generated ID.
+	sessionFile := filepath.Join(t.TempDir(), "session")
+	if err := os.Mkdir(sessionFile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if id, source, err := ResolveSessionIDStrict("", sessionFile); err == nil || source != "file" {
+		t.Fatalf("ResolveSessionIDStrict = (%q, %q, %v), want an error from the file", id, source, err)
+	}
+	if id, err := NewSessionID(sessionFile); err == nil || !strings.HasPrefix(id, "sess_") {
+		t.Fatalf("NewSessionID = (%q, %v), want an error", id, err)
+	}
+	if a := GetOrCreateSessionID("", sessionFile); !strings.HasPrefix(a, "sess_") {
+		t.Fatalf("GetOrCreateSessionID %q", a)
+	}
+	if c := ForceNewSessionID(sessionFile); !strings.HasPrefix(c, "sess_") {
+		t.Fatalf("ForceNewSessionID %q", c)
+	}
+	if left, _ := os.ReadDir(filepath.Dir(sessionFile)); len(left) != 1 {
+		t.Fatalf("temporary files left behind: %v", left)
+	}
+	// A flag or environment ID never touches the file, so it resolves without an error.
+	if id, source, err := ResolveSessionIDStrict("mine", sessionFile); err != nil || id != "mine" || source != "flag" {
+		t.Fatalf("flag: (%q, %q, %v)", id, source, err)
+	}
+	t.Setenv(EnvSession, "fromenv")
+	if id, _, err := ResolveSessionIDStrict("", sessionFile); err != nil || id != "fromenv" {
+		t.Fatalf("env: (%q, %v)", id, err)
+	}
+}
+
+// F-27: concurrent first callers all get the one ID that reached the file; an explicit rotation
+// still replaces it.
+func TestConcurrentFirstCallersShareOneID(t *testing.T) {
+	clearSessionEnv(t)
+	for _, n := range []int{2, 8, 64} {
+		sessionFile := filepath.Join(t.TempDir(), "session")
+		ids := make([]string, n)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := 0; i < n; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				<-start
+				ids[i] = GetOrCreateSessionID("", sessionFile)
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+		distinct := map[string]bool{}
+		for _, id := range ids {
+			if !strings.HasPrefix(id, "sess_") {
+				t.Fatalf("n=%d: id %q", n, id)
+			}
+			distinct[id] = true
+		}
+		final := GetOrCreateSessionID("", sessionFile)
+		if !distinct[final] {
+			t.Fatalf("n=%d: the file holds %q, which no caller received", n, final)
+		}
+		if again := GetOrCreateSessionID("", sessionFile); again != final {
+			t.Fatalf("n=%d: later calls disagree: %q then %q", n, final, again)
+		}
+		if len(distinct) != 1 {
+			t.Fatalf("n=%d: %d distinct ids, want 1", n, len(distinct))
+		}
+		if left, _ := os.ReadDir(filepath.Dir(sessionFile)); len(left) != 1 {
+			t.Fatalf("n=%d: temporary files left behind: %v", n, left)
+		}
+		if rotated := ForceNewSessionID(sessionFile); rotated == final || GetOrCreateSessionID("", sessionFile) != rotated {
+			t.Fatalf("n=%d: rotation did not replace %q", n, final)
+		}
 	}
 }

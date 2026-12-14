@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/Cardamien/max9cli/db"
 	"github.com/spf13/cobra"
@@ -139,9 +140,39 @@ var dbVerifyCmd = &cobra.Command{
 
 		fmt.Printf("Schema version: %s (expected: %d)\n", version, db.ExpectedSchemaVersion)
 		fmt.Printf("Build date: %s\n", buildDate)
+		// The schema version alone is read from one table: damage anywhere else passed as OK and showed
+		// only when a lookup failed. integrity_check reads every page.
+		problems, err := integrityProblems(conn)
+		if err != nil {
+			return fmt.Errorf("database is damaged: integrity check failed: %w\nRun: max9cli db install <path>", err)
+		}
+		if len(problems) > 0 {
+			return fmt.Errorf("database is damaged: %s\nRun: max9cli db install <path>", strings.Join(problems, "; "))
+		}
+		fmt.Println("Integrity: ok")
 		fmt.Println("Status: OK")
 		return nil
 	},
+}
+
+// integrityProblems runs SQLite's integrity_check and returns what it reports, nothing for a sound file.
+func integrityProblems(conn *sql.DB) ([]string, error) {
+	rows, err := conn.Query("PRAGMA integrity_check(10)")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var problems []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			return nil, err
+		}
+		if line != "ok" {
+			problems = append(problems, line)
+		}
+	}
+	return problems, rows.Err()
 }
 
 var dbStatusCmd = &cobra.Command{

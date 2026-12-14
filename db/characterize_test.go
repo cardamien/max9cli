@@ -12,6 +12,7 @@ func TestResolveDBPathPrecedence(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("MAX9CLI_DB", "")
+	t.Setenv("XDG_DATA_HOME", "") // F-1: the caller's XDG_DATA_HOME made the default-path expectation fail
 
 	wantDefault := filepath.Join(home, ".local", "share", "max9cli", "max_knowledge.db")
 	if got := DefaultDBPath(); got != wantDefault {

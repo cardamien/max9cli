@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.12.1] - 2026-12-14
+
+A bug-fix release from an audit of every layer; agent 0.12.1, max9cli.server 0.3.3 (unchanged). Each fix has a test that fails on 0.12.0, named in brackets. Tested on Max 9.2.1. Relaunch Max after installing (the agent changed), then run `sp` again in every session.
+
+### Changed
+- `apply` refuses a spec that names a box under both `"remove"` and `"objects"` (exit 3, nothing sent); it deleted the box. [`TestApplyRemoveAndObjectsSameNameIsABadSpec`]
+- `apply` refuses a spec file with text after its first JSON object (exit 3); a second spec in the file was ignored. [`TestSpecConcatenatedDocumentsAreRejected`]
+- `apply` refuses a UI box (`live.*` or a content box) whose class differs from the spec under the same name (exit 6, nothing sent); it kept the wrong box. A `flonum` (reported by Max as `number`) and an `mc.gain~` (reported as `gain~`) still match their spec. [`TestApplyClassConflictOnUIBox`]
+- `encapsulate` refuses a `[p]` box with objects inside, as `rt` and `rc` do; it emptied the subpatcher. An empty `[p]` is still encapsulated. [`encapsulate refuses a subpatcher with objects inside`]
+- `db verify` checks the integrity of the whole file and exits 2 on damage; it read only the metadata (about 2 s on the 152 MB database). [`TestDBVerifyFindsDamageOutsideMetadata`]
+- `search`, `doc search`, `help search` and `guide` print `{"results": [], "total": 0, "limit": N}` with `--json` when nothing matches; stdout was empty. [`TestSearchCommandsEmptyJSON`]
+- `truth` exits 3 (silent) when the list asked for has no entries, such as inlets on a refpage without any. [`TestTruthListQuestionWithoutEntriesIsSilent`]
+- `session new`, `session show` and every command sent to Max fail when no session ID can be stored in the shared session file; they went on with an ID no later command would find. [`TestSessionCommandsFailWithoutAWritableFile`]
+
+### Fixed (command)
+- `apply` with a relative spec path targets that file, not another open patcher whose path ends the same way. [`TestApplyRelativeSpecPathNamesTheWorkingDirectoryFile`]
+- `apply --save` skips the save when the batch, readback or console check failed, so a half-built patch is not written. [`TestApplyDoesNotSaveAFailedBuild`]
+- `apply` stops (exit 4, nothing sent) when the agent refuses to list the target; a refused readback is one `READBACK` mismatch. [`TestApplyRefusedListing`]
+- `apply` creates a replacement box once on trial before a class change removes the original; when that fails it stops (exit 5) and the original and its cords stay. [`TestApplyFailedClassChangeKeepsTheBox`]
+- `apply` names boxes first for suffixed listing labels such as `obj-3-1`. [`TestApplyNamesBoxesForSuffixedLabels`]
+- Array box text keeps the spelling of its numbers: `25.0`, `1e3` and `0.10` reach Max as written. [`TestSpecTextArrayNumbersKeepTheirSpelling`]
+- `doc list --prefix` treats `%` and `_` as literal text. [`TestListObjects_PrefixIsLiteral`]
+- `guide` totals count every match, so the total no longer shrinks with `--limit`. [`TestSearchGuides_TotalCountsEveryMatch`]
+- `truth` keeps refpage text between `<` and `>`, such as the fields of `live.step fetch` and the operators of `expr`. [`TestTruthKeepsLiteralAngleBrackets`]
+- Commands started at the same moment in a new session share one session ID. [`TestConcurrentFirstCallersShareOneID`]
+
+### Fixed (broker)
+- A numeric request `id` above 2^53 and numbers in params pass through unchanged. [`TestForwardKeepsLargeNumericID`, `TestForwardKeepsParamNumbers`]
+- A readonly claim no longer blocks an exclusive one taken after it. [`TestReadonlyCoexistsInEitherOrder`]
+- Every reply to an agent has its own write deadline, and a failed write closes the connection. [`TestEveryAgentWriteHasItsOwnDeadline`, `TestFailedAgentWriteClosesTheConnection`]
+- A dropped connection releases every claim and transaction it held; only the first was released. [`TestDisconnectReleasesEverythingTheConnectionOwns`]
+
+### Fixed (agent)
+- `session destroy` removes the session it names; it removed the caller's. [`session_destroy removes the session named in params`]
+- A batched message to an inlet other than 0 goes to that inlet and checks patcher protection, as the single command does; it went to inlet 0. [`a batched send_message_to_object honours inlet`]
+- `rc` / `rt` keep the cords from a box to itself and count each once; Max lists such a cord under inputs only, and it was dropped without being reported as lost. [`recreate_with_args keeps one cord from a box to itself`, `recreate_with_args counts each cord from a box to itself once`]
+- A listing that fails while reading cords releases its temporary names. [`a listing that fails while reading cords releases its temporary names`]
+- `avn` gives a box the suffixed label `ls` showed (`obj-1-1` when a box is already named `obj-1`); it gave the taken name. [`on a name collision assign_varnames gives the suffixed label`]
+
 ## [0.12.0] - 2026-12-09
 
 A reliability and performance pass over every layer: the socket server, the broker, the database, the CLI and the agent; agent 0.12.0, max9cli.server 0.3.3. Each fixed bug has a test that fails on the code before the fix. Tested on Max 9.2.1 (smoke test 205/205). Relaunch Max after installing (the external and the agent changed), then run `sp` again in every session.

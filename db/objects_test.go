@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"testing"
 )
 
@@ -105,5 +106,32 @@ func TestListObjects_ByPrefix(t *testing.T) {
 	}
 	if len(resp.Results) != 1 {
 		t.Fatalf("expected 1 live.* object, got %d", len(resp.Results))
+	}
+}
+
+// F-20: the --prefix filter is a literal name prefix; LIKE's % and _ are not wildcards in it.
+func TestListObjects_PrefixIsLiteral(t *testing.T) {
+	dbPath := seedTestDB(t, func(w *sql.DB) {
+		w.Exec(`INSERT INTO objects (name, module, digest) VALUES ('%', 'max', 'Modulo'), ('a_b', 'max', 'Underscore'), ('axb', 'max', 'No underscore'), ('c\d', 'max', 'Backslash')`)
+	})
+	conn, _ := OpenDB(dbPath)
+	defer conn.Close()
+
+	for prefix, want := range map[string]int{
+		"cyc":   1, // cycle~
+		"CYC":   1, // LIKE ignores ASCII case, as before
+		"zzz":   0,
+		"%":     1, // the object named %, not every object
+		"_ycle": 0,
+		"a_":    1, // a_b, not axb
+		`c\`:    1, // c\d
+	} {
+		resp, err := ListObjects(conn, "", prefix, "", 20)
+		if err != nil {
+			t.Fatalf("prefix %q: %v", prefix, err)
+		}
+		if len(resp.Results) != want || resp.Total != want {
+			t.Errorf("prefix %q: %d result(s), total %d, want %d", prefix, len(resp.Results), resp.Total, want)
+		}
 	}
 }

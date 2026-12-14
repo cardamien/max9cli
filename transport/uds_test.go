@@ -6,12 +6,21 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
+// isolateFromBroker points HOME at an empty folder, so no broker is discovered (F-2): with a broker
+// running under the caller's HOME, Send went to it, and through it to the real Max, instead of the mock.
+func isolateFromBroker(t *testing.T) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+}
+
 func startMockServer(t *testing.T, handler func(req Request) Response) string {
 	t.Helper()
+	isolateFromBroker(t)
 	dir := t.TempDir()
 	sockPath := filepath.Join(dir, "test.sock")
 
@@ -70,7 +79,28 @@ func TestSend_Success(t *testing.T) {
 	}
 }
 
+// F-2: a broker under the caller's HOME receives nothing from a test that uses the mock server.
+func TestSendSkipsHomeBroker(t *testing.T) {
+	var brokerHits int32
+	fakeBroker(t, func(c net.Conn) {
+		atomic.AddInt32(&brokerHits, 1)
+		c.Close()
+	})
+	var mockHits int32
+	sockPath := startMockServer(t, func(req Request) Response {
+		atomic.AddInt32(&mockHits, 1)
+		return Response{ID: req.ID, Success: true}
+	})
+	if _, err := Send(sockPath, "test-session", "add_object", nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if b, m := atomic.LoadInt32(&brokerHits), atomic.LoadInt32(&mockHits); b != 0 || m != 1 {
+		t.Fatalf("broker got %d request(s), mock got %d; want 0 and 1", b, m)
+	}
+}
+
 func TestSend_SocketNotFound(t *testing.T) {
+	isolateFromBroker(t)
 	_, err := Send("/tmp/nonexistent.sock", "test", "ls", nil)
 	if err == nil {
 		t.Fatal("expected error for missing socket")
@@ -100,6 +130,7 @@ func TestSend_ErrorResponse(t *testing.T) {
 }
 
 func TestSend_Timeout(t *testing.T) {
+	isolateFromBroker(t)
 	dir := t.TempDir()
 	sockPath := filepath.Join(dir, "test.sock")
 

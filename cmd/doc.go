@@ -116,8 +116,7 @@ var docSearchCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if len(resp.Results) == 0 {
-			fmt.Fprintln(os.Stderr, "No results found.")
+		if emptySearch(resp, "No results found.") {
 			return nil
 		}
 		switch outputMode() {

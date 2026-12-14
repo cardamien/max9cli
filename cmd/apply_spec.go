@@ -23,8 +23,10 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 )
@@ -114,7 +116,9 @@ func (o SpecObject) TextTokens() []string {
 		return strings.Fields(s)
 	}
 	var l []any
-	if json.Unmarshal(o.Text, &l) == nil {
+	dec := json.NewDecoder(bytes.NewReader(o.Text))
+	dec.UseNumber() // 25.0 stays "25.0": as a float64 it became "25", and [pack 25.0 0.0] was built as [pack 25 0]
+	if dec.Decode(&l) == nil {
 		out := make([]string, 0, len(l))
 		for _, x := range l {
 			out = append(out, specScalar(x))
@@ -209,6 +213,10 @@ func ParseSpec(data []byte) (*Spec, error) {
 	if err := dec.Decode(&s); err != nil {
 		return nil, fmt.Errorf("bad spec: %w", err)
 	}
+	// One spec per file: text after the first JSON value was ignored, a second spec included.
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, fmt.Errorf("bad spec: text after the JSON object (one spec per file)")
+	}
 	if err := checkSpec(&s, ""); err != nil {
 		return nil, err
 	}
@@ -239,6 +247,13 @@ func checkSpec(s *Spec, in string) error {
 			}
 		}
 	}
+	for _, r := range s.Remove {
+		// Removing and declaring one name contradict each other: the box was removed, not created again
+		// (apply takes a declared name that exists for an update), and the readback then missed it.
+		if seen[r] {
+			return fmt.Errorf("bad spec: %s%q is under both \"remove\" and \"objects\"; to replace a box, change its text", in, r)
+		}
+	}
 	if _, err := s.Cords(); err != nil {
 		return fmt.Errorf("bad spec: %s%w", in, err)
 	}
@@ -247,6 +262,20 @@ func checkSpec(s *Spec, in string) error {
 
 // sbaOp is a box attribute sent outside the batch (box_via "sba").
 type sbaOp struct{ Varname, Attr, Value string }
+
+// addOp is the add_object operation that creates o under the scripting name varname.
+func (o SpecObject) addOp(varname string) batchOp {
+	toks := o.TextTokens()
+	pos := []float64{30, 30}
+	if o.Pos != nil {
+		pos = o.Pos
+	}
+	p := map[string]any{"obj_type": toks[0], "position": pos, "varname": varname}
+	if len(toks) > 1 {
+		p["args"] = toks[1:] // strings: "0." keeps its decimal (rules/object-gotchas.md, Float Enforcement)
+	}
+	return batchOp{"add_object", p}
+}
 
 // BatchOps translates the spec into one batch.
 func (s *Spec) BatchOps() ([]batchOp, []sbaOp) { return s.BatchOpsWith(nil) }
@@ -269,16 +298,7 @@ func (s *Spec) BatchOpsWith(present map[string]bool) ([]batchOp, []sbaOp) {
 			continue
 		}
 		if !present[o.Name] {
-			toks := o.TextTokens()
-			pos := []float64{30, 30}
-			if o.Pos != nil {
-				pos = o.Pos
-			}
-			p := map[string]any{"obj_type": toks[0], "position": pos, "varname": o.Name}
-			if len(toks) > 1 {
-				p["args"] = toks[1:] // strings: "0." keeps its decimal (rules/object-gotchas.md, Float Enforcement)
-			}
-			ops = append(ops, batchOp{"add_object", p})
+			ops = append(ops, o.addOp(o.Name))
 		}
 		for _, k := range o.Attrs.Keys {
 			ops = append(ops, batchOp{"set_object_attribute", map[string]any{"varname": o.Name, "attr_name": k, "attr_value": specAttrValue(o.Attrs.Values[k])}})

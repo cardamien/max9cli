@@ -100,7 +100,12 @@ func agentVersionLines() (lines []string, ok bool) {
 			lines = append(lines, "agent source: not found ("+p+")")
 		}
 	}
-	resp, err := agentVersionSend(socketPath(), sessionID(), "agent_version", nil, 2*time.Second)
+	sid, err := sessionID()
+	if err != nil {
+		lines = append(lines, "running agent: not asked ("+firstLine(err.Error())+")")
+		return lines, ok
+	}
+	resp, err := agentVersionSend(socketPath(), sid, "agent_version", nil, 2*time.Second)
 	if err != nil {
 		lines = append(lines, "running agent: not reached ("+firstLine(err.Error())+")")
 		return lines, ok

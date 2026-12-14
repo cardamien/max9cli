@@ -245,7 +245,9 @@ func runTruth(obj, q, module string, k int, dbPath string) *truthResult {
 				real++
 			}
 		}
-		if real == 0 && len(lists) == 0 && len(shown) == 0 {
+		// shown holds the list entries and arguments actually printed. The lists asked for were counted
+		// here: an inlet question on a refpage without inlets printed nothing and passed for an answer.
+		if real == 0 && len(shown) == 0 {
 			silent = true
 		}
 		for _, s := range top {

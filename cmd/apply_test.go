@@ -529,3 +529,388 @@ func TestBatchOpsKeepsSpecOrderAndFloats(t *testing.T) {
 		t.Fatalf("ops:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// staff-audit P1.4: characterization tests for the apply paths findings F-5, F-6, F-7, F-9, F-10, F-15 and
+// F-18 will edit. A test named ...PinsFn asserts what apply does today, which finding F-n calls wrong: the
+// fix for F-n changes that assertion, and only that one.
+
+// removeOnFake makes the standalone remove_object request act on the fake's objects, as the agent does
+// (the fake answers it with success and no effect otherwise).
+func (r *applyRig) removeOnFake() {
+	r.f.override["remove_object"] = func(p map[string]any) *transport.Response {
+		if msg := r.f.apply("remove_object", p); msg != "" && p["ignore_missing"] != true {
+			return fail(msg)
+		}
+		return ok(nil)
+	}
+}
+
+func (r *applyRig) seed(name, text string) {
+	r.f.objects[name], r.f.texts[name] = strings.Fields(text)[0], text
+}
+
+func indexOfAction(acts []string, want string) int {
+	for i, a := range acts {
+		if a == want {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestApplyRelativeSpecPathFromThePatchFolder(t *testing.T) {
+	r := newApplyRig(t)
+	t.Chdir(r.dir)
+	out, code := r.run(r.spec(`{"patcher": "probe.maxpat", "objects": [{"name": "V", "text": "cycle~ 440", "pos": [10, 10]}]}`))
+	if code != 0 || r.batches() != 1 || indexOfAction(r.f.actions(), "switch_to_patcher") >= 0 {
+		t.Fatalf("exit %d, actions %v\n%s", code, r.f.actions(), out)
+	}
+}
+
+// F-5: a relative spec path is resolved from the working directory. An open patcher of the same name in
+// another folder is not the target.
+func TestApplyRelativeSpecPathNamesTheWorkingDirectoryFile(t *testing.T) {
+	r := newApplyRig(t)
+	other := t.TempDir() // holds another probe.maxpat; the open one is in r.dir
+	os.WriteFile(filepath.Join(other, "probe.maxpat"), []byte(`{"patcher":{"boxes":[],"lines":[]}}`), 0o644)
+	t.Chdir(other)
+	out, code := r.run(r.spec(`{"patcher": "probe.maxpat", "objects": [{"name": "V", "text": "cycle~ 440", "pos": [10, 10]}]}`))
+	if code != exitTarget || r.batches() != 0 || len(r.f.objects) != 0 {
+		t.Fatalf("exit %d, want 4 and nothing sent; actions %v objects %v\n%s", code, r.f.actions(), r.f.names(), out)
+	}
+}
+
+func TestSamePatcherFile(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real")
+	os.Mkdir(real, 0o755)
+	file := filepath.Join(real, "p.maxpat")
+	os.WriteFile(file, []byte("{}"), 0o644)
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "p.maxpat"), []byte("{}"), 0o644)
+	gone := filepath.Join(dir, "unsaved.maxpat")
+	for _, c := range []struct {
+		fp, abs string
+		want    bool
+	}{
+		{"Macintosh HD:" + file, file, true},
+		{file, file, true},
+		{"Macintosh HD:" + filepath.Join(link, "p.maxpat"), file, true}, // through a symlinked folder
+		{"Macintosh HD:" + filepath.Join(dir, "p.maxpat"), file, false}, // same name, another folder
+		{"Macintosh HD:" + file + "x", file, false},
+		{"Macintosh HD:" + gone, gone, true}, // not on disk: compared by path
+		{"p.maxpat", file, false},
+		{"", file, false},
+	} {
+		if got := samePatcherFile(c.fp, c.abs); got != c.want {
+			t.Errorf("samePatcherFile(%q, %q) = %v, want %v", c.fp, c.abs, got, c.want)
+		}
+	}
+	if got := maxPathCandidates("Data:/a/b.maxpat"); len(got) != 2 || got[1] != "/Volumes/Data/a/b.maxpat" {
+		t.Errorf("another volume: %v", got)
+	}
+}
+
+// F-6: a build that failed is not saved; the first exit code stands.
+func TestApplyDoesNotSaveAFailedBuild(t *testing.T) {
+	twoBoxes := `{"patcher": "PATCH", "objects": [
+	 {"name": "A", "text": "cycle~ 440", "pos": [10, 10]}, {"name": "B", "text": "cycle~ 220", "pos": [10, 60]}]}`
+	notSaved := func(r *applyRig, out string, code, want int) {
+		t.Helper()
+		if code != want {
+			t.Fatalf("exit %d, want %d\n%s", code, want, out)
+		}
+		if indexOfAction(r.f.actions(), "patcher_save") >= 0 {
+			t.Fatalf("patcher_save was sent: %v\n%s", r.f.actions(), out)
+		}
+		if saved, _ := os.ReadFile(r.patch); string(saved) != `{"patcher":{"boxes":[],"lines":[]}}` {
+			t.Fatalf("the file changed: %s", saved)
+		}
+		mustContain(t, out, "APPLY: not saved, the build failed")
+	}
+
+	r := newApplyRig(t) // batch error
+	r.f.failOp = func(op map[string]any) string {
+		if p, _ := op["params"].(map[string]any); op["action"] == "add_object" && p["varname"] == "B" {
+			return "refused"
+		}
+		return ""
+	}
+	out, code := r.run(r.spec(twoBoxes), "--save")
+	notSaved(r, out, code, exitBatch)
+
+	r = newApplyRig(t) // readback mismatch
+	r.seed("Stray", "print")
+	out, code = r.run(r.spec(twoBoxes), "--save", "--full")
+	notSaved(r, out, code, exitMismatch)
+
+	r = newApplyRig(t) // console error
+	r.f.failOp = func(op map[string]any) string {
+		if op["action"] == "add_object" {
+			r.log("cycle~: doesn't understand \"bogus\"")
+		}
+		return ""
+	}
+	out, code = r.run(r.spec(twoBoxes), "--save")
+	notSaved(r, out, code, exitConsole)
+
+	r = newApplyRig(t) // a clean build is still saved
+	if out, code := r.run(r.spec(twoBoxes), "--save"); code != 0 || indexOfAction(r.f.actions(), "patcher_save") < 0 {
+		t.Fatalf("exit %d, actions %v\n%s", code, r.f.actions(), out)
+	}
+}
+
+// F-7: a name under both "remove" and "objects" is a bad spec; nothing is sent.
+func TestApplyRemoveAndObjectsSameNameIsABadSpec(t *testing.T) {
+	r := newApplyRig(t)
+	r.seed("V", "cycle~ 440")
+	for _, spec := range []string{
+		`{"patcher": "PATCH", "remove": ["V"], "objects": [{"name": "V", "text": "cycle~ 440", "pos": [10, 10]}]}`,
+		`{"patcher": "PATCH", "remove": ["V"], "objects": [{"name": "V", "existing": true, "text": "cycle~ 440"}]}`,
+		`{"patcher": "PATCH", "objects": [{"name": "S", "text": "p sub", "patcher": {"remove": ["V"], "objects": [{"name": "V", "text": "cycle~ 440"}]}}]}`,
+	} {
+		out, code := r.run(r.spec(spec))
+		if code != exitSpecInvalid || !strings.Contains(out, `"V" is under both "remove" and "objects"`) {
+			t.Errorf("exit %d, want 3\n%s", code, out)
+		}
+	}
+	if len(r.f.calls) != 0 || len(r.f.objects) != 1 {
+		t.Fatalf("nothing may reach Max: %v, objects %v", r.f.actions(), r.f.names())
+	}
+	// Removing one name and declaring another is unchanged.
+	if out, code := r.run(r.spec(`{"patcher": "PATCH", "remove": ["V"], "objects": [{"name": "W", "text": "cycle~ 440", "pos": [10, 10]}]}`)); code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+}
+
+// F-9: a listing the agent refuses is a failure, not an empty patch.
+func TestApplyRefusedListing(t *testing.T) {
+	refuse := func(r *applyRig) {
+		r.f.override["get_objects_in_patch"] = func(map[string]any) *transport.Response { return fail("TARGET CLOSED") }
+	}
+	// Readback of an empty --full check.
+	r := newApplyRig(t)
+	refuse(r)
+	out, code := r.run(r.spec(`{"patcher": "PATCH", "objects": []}`), "--skip-batch", "--full")
+	if code != exitMismatch {
+		t.Fatalf("exit %d, want 6\n%s", code, out)
+	}
+	mustContain(t, out, "READBACK refused: TARGET CLOSED")
+
+	// Readback with objects: one line, not one MISSING per object.
+	r = newApplyRig(t)
+	refuse(r)
+	out, code = r.run(r.spec(t2Spec), "--skip-batch")
+	if code != exitMismatch || strings.Contains(out, "MISSING") {
+		t.Fatalf("exit %d, want 6 and no MISSING lines\n%s", code, out)
+	}
+	mustContain(t, out, "READBACK refused: TARGET CLOSED")
+
+	// The listing before the batch: nothing is built.
+	r = newApplyRig(t)
+	refuse(r)
+	out, code = r.run(r.spec(t2Spec), "--save")
+	if code != exitTarget || r.batches() != 0 || indexOfAction(r.f.actions(), "patcher_save") >= 0 {
+		t.Fatalf("exit %d, want 4 and no batch or save: %v\n%s", code, r.f.actions(), out)
+	}
+	mustContain(t, out, "the target cannot be listed, nothing sent: TARGET CLOSED")
+}
+
+// F-10: a UI box of another class under a declared name is a mismatch; nothing is sent and nothing saved.
+func TestApplyClassConflictOnUIBox(t *testing.T) {
+	r := newApplyRig(t)
+	r.seed("V", "live.dial")
+	spec := r.spec(`{"patcher": "PATCH", "objects": [{"name": "V", "text": "live.slider", "pos": [10, 10]}]}`)
+	out, code := r.run(spec, "--full", "--save", "--no-validate")
+	if code != exitMismatch || r.batches() != 0 || indexOfAction(r.f.actions(), "patcher_save") >= 0 || indexOfAction(r.f.actions(), "remove_object") >= 0 {
+		t.Fatalf("exit %d, want 6 with no batch, save or remove: %v\n%s", code, r.f.actions(), out)
+	}
+	mustContain(t, out, "CLASS V: spec live.slider, Max live.dial", "nothing sent")
+	if r.f.objects["V"] != "live.dial" {
+		t.Fatalf("V is now %q", r.f.objects["V"])
+	}
+	// The readback alone reports it too.
+	out, code = r.run(spec, "--skip-batch", "--no-validate")
+	if code != exitMismatch {
+		t.Fatalf("--skip-batch: exit %d, want 6\n%s", code, out)
+	}
+	mustContain(t, out, "CLASS V: spec live.slider, Max live.dial")
+}
+
+func TestClassConflict(t *testing.T) {
+	for _, c := range []struct {
+		cls, mc string
+		want    bool
+	}{
+		{"live.slider", "live.dial", true},
+		{"cycle~", "live.dial", true}, // an object where a UI box is
+		{"message", "cycle~", true},   // a UI box where an object is
+		{"live.dial", "live.dial", false},
+		{"*~", "times~", false}, // Max's internal class name for an object box
+		{"t", "trigger", false},
+		{"number", "newobj", false}, // a listing without a real class
+		{"cycle~", "", false},
+		// Max 9.2.1 reports these two UI classes under another name (checked live on all 56 UI classes).
+		{"flonum", "number", false},
+		{"mc.gain~", "gain~", false},
+		{"flonum", "toggle", true},
+	} {
+		if got := classConflict(c.cls, c.mc); got != c.want {
+			t.Errorf("classConflict(%q, %q) = %v, want %v", c.cls, c.mc, got, c.want)
+		}
+	}
+}
+
+func TestApplyClassChangeReplacesTheBox(t *testing.T) {
+	r := newApplyRig(t)
+	r.removeOnFake()
+	r.seed("A", "cycle~ 440")
+	r.seed("m9-replace-A", "print") // a box already using the spare name is left alone
+	out, code := r.run(r.spec(`{"patcher": "PATCH", "objects": [{"name": "A", "text": "*~ 0.25", "pos": [10, 10]}]}`))
+	if code != 0 || r.f.texts["A"] != "*~ 0.25" {
+		t.Fatalf("exit %d, A is %q\n%s", code, r.f.texts["A"], out)
+	}
+	mustContain(t, out, "update: A changes class cycle~ -> *~, replaced")
+	if names := strings.Join(r.f.names(), " "); names != "A m9-replace-A" || r.f.texts["m9-replace-A"] != "print" {
+		t.Fatalf("objects %q (the spare box must be gone, the other kept)", names)
+	}
+	// Order: the new text is tried, then the original removed, then the batch builds.
+	var seq []string
+	for _, c := range r.f.calls {
+		if c.Action == "remove_object" || c.Action == "batch_operations" {
+			seq = append(seq, c.Action)
+		}
+	}
+	if strings.Join(seq, " ") != "batch_operations remove_object batch_operations" {
+		t.Fatalf("sequence %v", seq)
+	}
+}
+
+// F-15: a class change whose new text makes no object leaves the original box and its cords.
+func TestApplyFailedClassChangeKeepsTheBox(t *testing.T) {
+	r := newApplyRig(t)
+	r.removeOnFake()
+	r.seed("A", "cycle~ 440")
+	r.seed("Out", "ezdac~")
+	r.f.cords["A:0->Out:0"] = true
+	out, code := r.run(r.spec(`{"patcher": "PATCH", "objects": [{"name": "A", "text": "bogus", "pos": [10, 10]}]}`), "--no-validate", "--save")
+	if code != exitBatch {
+		t.Fatalf("exit %d, want 5\n%s", code, out)
+	}
+	mustContain(t, out, "BATCH ERROR replace A: 'bogus' is not a valid Max object", "the boxes in the patcher are unchanged")
+	if r.f.texts["A"] != "cycle~ 440" || !r.f.cords["A:0->Out:0"] || len(r.f.objects) != 2 {
+		t.Fatalf("objects %v cords %v", r.f.texts, r.f.cords)
+	}
+	if indexOfAction(r.f.actions(), "remove_object") >= 0 || r.batches() != 1 || indexOfAction(r.f.actions(), "patcher_save") >= 0 {
+		t.Fatalf("only the trial batch may be sent: %v", r.f.actions())
+	}
+}
+
+// F-18: apply names the boxes first (avn) for the suffixed label obj-N-K as it does for obj-N.
+func TestApplyNamesBoxesForSuffixedLabels(t *testing.T) {
+	for name, want := range map[string]bool{"obj-3": true, "obj-3-1": true, "obj-3-x": false, "myobj-3": false, "obj-": false} {
+		s, err := ParseSpec([]byte(`{"patcher": "x.maxpat", "remove": ["` + name + `"]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := specUsesTemplateNames(s); got != want {
+			t.Errorf("specUsesTemplateNames(remove %s) = %v, want %v", name, got, want)
+		}
+	}
+	r := newApplyRig(t)
+	r.seed("obj-3-1", "plugin~")
+	out, code := r.run(r.spec(`{"patcher": "PATCH", "remove": ["obj-3-1"], "objects": []}`))
+	if code != 0 || indexOfAction(r.f.actions(), "assign_varnames") < 0 || indexOfAction(r.f.actions(), "assign_varnames") > indexOfAction(r.f.actions(), "batch_operations") {
+		t.Fatalf("exit %d, avn must run before the batch: %v\n%s", code, r.f.actions(), out)
+	}
+}
+
+// staff-audit P1.5: box text tokens and spec documents, for findings F-8 and F-28.
+
+func textTokensOf(t *testing.T, text string) []string {
+	t.Helper()
+	s, err := ParseSpec([]byte(`{"patcher": "x.maxpat", "objects": [{"name": "P", "text": ` + text + `}]}`))
+	if err != nil {
+		t.Fatalf("%s: %v", text, err)
+	}
+	return s.Objects[0].TextTokens()
+}
+
+func TestSpecTextTokensStringsAndArrays(t *testing.T) {
+	cases := []struct {
+		text string
+		want string
+	}{
+		{`"pack 25.0 0."`, "pack|25.0|0."},         // a string keeps every spelling
+		{`"  cycle~   440 "`, "cycle~|440"},        // spaces collapse
+		{`["pack", "25.0", "0."]`, "pack|25.0|0."}, // string elements keep theirs too
+		{`["pack", 1, -2, 3.5]`, "pack|1|-2|3.5"},
+		{`["pack", null]`, "pack|0"},
+		{`["sel", "a b"]`, "sel|a b"}, // an element is one token, spaces included
+	}
+	for _, c := range cases {
+		if got := strings.Join(textTokensOf(t, c.text), "|"); got != c.want {
+			t.Errorf("%s: tokens %q, want %q", c.text, got, c.want)
+		}
+	}
+}
+
+// F-8: a number in array text keeps the spelling it has in the spec, as a number in string text does.
+func TestSpecTextArrayNumbersKeepTheirSpelling(t *testing.T) {
+	for text, want := range map[string]string{
+		`["pack", 25.0, 0.0]`: "pack|25.0|0.0",
+		`["pack", 1e3]`:       "pack|1e3",
+		`["pack", 0.10]`:      "pack|0.10",
+		`["pack", 7, -0.5]`:   "pack|7|-0.5",
+	} {
+		if got := strings.Join(textTokensOf(t, text), "|"); got != want {
+			t.Errorf("%s: tokens %q, want %q", text, got, want)
+		}
+	}
+	r := newApplyRig(t)
+	out, code := r.run(r.spec(`{"patcher": "x.maxpat", "objects": [{"name": "P", "text": ["pack", 25.0, 0.0]}]}`), "--no-validate", "--dry-run")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	mustContain(t, out, `"args":["25.0","0.0"]`)
+}
+
+func TestSpecDocuments(t *testing.T) {
+	good := []string{
+		`{"patcher": "x.maxpat"}`,
+		"  {\"patcher\": \"x.maxpat\"}\n\n", // surrounding whitespace
+	}
+	for _, g := range good {
+		if s, err := ParseSpec([]byte(g)); err != nil || s.Patcher != "x.maxpat" {
+			t.Errorf("%q: %+v, %v", g, s, err)
+		}
+	}
+	for _, bad := range []string{``, `[]`, `{"patcher": "x.maxpat"`, `{"patcher": "x.maxpat", "nope": 1}`} {
+		if _, err := ParseSpec([]byte(bad)); err == nil {
+			t.Errorf("%q: want an error", bad)
+		}
+	}
+}
+
+func TestSpecConcatenatedDocumentsAreRejected(t *testing.T) {
+	// F-28: text after the first JSON value is an error, a second spec included.
+	for _, doc := range []string{`{"patcher": "x.maxpat"}{"patcher": "y.maxpat"}`, `{"patcher": "x.maxpat"} trailing`, `{"patcher": "x.maxpat"}]`} {
+		if s, err := ParseSpec([]byte(doc)); err == nil || !strings.Contains(err.Error(), "one spec per file") {
+			t.Errorf("%q: %+v, %v", doc, s, err)
+		}
+	}
+	if s, err := ParseSpec([]byte("{\"patcher\": \"x.maxpat\"} \n\t\r\n")); err != nil || s.Patcher != "x.maxpat" {
+		t.Errorf("trailing whitespace: %+v, %v", s, err)
+	}
+	r := newApplyRig(t)
+	out, code := r.run(r.spec(`{"patcher":"x.maxpat"}{"patcher":"y.maxpat"}`), "--no-validate", "--dry-run")
+	if code != 3 {
+		t.Fatalf("exit %d, want 3\n%s", code, out)
+	}
+	if len(r.f.calls) != 0 {
+		t.Fatalf("sent to Max: %v", r.f.calls)
+	}
+}

@@ -77,7 +77,8 @@ class FakePatcher {
     }
     connect(src, outIdx, dst, inIdx) {
         const cord = { srcobject: src, srcoutlet: outIdx, dstobject: dst, dstinlet: inIdx };
-        src.patchcords.outputs.push(cord);
+        // Max 9.2.1 lists a cord from a box to itself under inputs only (checked live 2026-12-14).
+        if (src !== dst) src.patchcords.outputs.push(cord);
         dst.patchcords.inputs.push(cord);
     }
     disconnect(src, outIdx, dst, inIdx) {
@@ -571,4 +572,267 @@ test("recreate refuses a subpatcher with objects inside", () => {
     assert.equal(r.success, false);
     assert.match(r.errors[0], /would empty it/);
     assert.equal(h.userPatcher.getnamed("sub"), p);
+});
+
+// staff-audit P1.3: characterization tests for the code that findings F-3, F-4, F-14, F-16, F-17, F-18 and
+// F-29 will edit. A test tagged "PINS F-n" asserts what the dispatcher does today, which the finding calls
+// wrong: the fix for F-n changes that assertion, and only that one.
+
+function target(h, session = "s1") {
+    const [sw] = h.send({ id: "sw-" + session, session_id: session, action: "switch_to_patcher", params: { patcher_name: "TestPatch" } });
+    assert.equal(sw.results.success, true);
+}
+
+function session_ids(h, from) {
+    const [list] = h.send({ id: "sl", session_id: from, action: "session_list", params: {} });
+    return list.results.map((s) => s.session_id).sort();
+}
+
+test("session_list names every session that has sent a request", () => {
+    const h = createHarness();
+    target(h, "A");
+    target(h, "B");
+    assert.deepEqual(session_ids(h, "C"), ["A", "B", "C"]);
+});
+
+test("session_destroy removes the session named in params and keeps the caller's (F-3)", () => {
+    const h = createHarness();
+    target(h, "A");
+    target(h, "B");
+    const [r] = h.send({ id: "sd", session_id: "A", action: "session_destroy", params: { session_id: "B" } });
+    assert.equal(r.success, true);
+    assert.deepEqual(session_ids(h, "C"), ["A", "C"]);
+    // A session can still remove itself; one without a name removes nothing.
+    h.send({ id: "sd2", session_id: "A", action: "session_destroy", params: {} });
+    assert.deepEqual(session_ids(h, "C"), ["A", "C"]);
+    h.send({ id: "sd3", session_id: "A", action: "session_destroy", params: { session_id: "A" } });
+    assert.deepEqual(session_ids(h, "C"), ["C"]);
+});
+
+test("send_message_to_object: inlet 0, a later inlet through a temporary message box, a missing inlet", () => {
+    const h = createHarness();
+    target(h);
+    const b = h.userPatcher.newdefault(10, 10, "+");
+    b.varname = "add";
+    const [m0] = h.send({ id: "m0", session_id: "s1", action: "send_message_to_object", params: { varname: "add", message: "10" } });
+    assert.equal(m0.success, true);
+    assert.deepEqual(b._messages, [[10]]);
+
+    const [m1] = h.send({ id: "m1", session_id: "s1", action: "send_message_to_object", params: { varname: "add", message: "7", inlet: 1 } });
+    assert.equal(m1.success, true);
+    assert.deepEqual(b._messages, [[10]], "an inlet message goes through the temporary box, not Maxobj.message");
+    assert.equal(h.userPatcher._boxes.length, 1, "the temporary message box is removed");
+
+    const [m2] = h.send({ id: "m2", session_id: "s1", action: "send_message_to_object", params: { varname: "add", message: "10", inlet: 2 } });
+    assert.equal(m2.success, false);
+    assert.match(m2.errors[0], /has 2 inlet\(s\); inlet 2 does not exist/);
+    assert.deepEqual(b._messages, [[10]]);
+});
+
+test("a batched send_message_to_object honours inlet as the single action does (F-4)", () => {
+    const h = createHarness();
+    target(h);
+    const b = h.userPatcher.newdefault(10, 10, "+");
+    b.varname = "add";
+    const run = (params) => h.send({
+        id: "b", session_id: "s1", action: "batch_operations",
+        params: { stop_on_error: true, operations: [{ action: "send_message_to_object", params }] },
+    })[0].results;
+
+    // A missing inlet is an error and nothing reaches the box.
+    const bad = run({ varname: "add", message: "10", inlet: 2 });
+    assert.equal(bad.completed, 0);
+    assert.match(bad.errors[0].error, /has 2 inlet\(s\); inlet 2 does not exist/);
+    assert.deepEqual(b._messages, []);
+
+    // Inlet 1 goes through the temporary message box, which is removed.
+    const right = run({ varname: "add", message: "7", inlet: 1 });
+    assert.equal(right.completed, 1);
+    assert.deepEqual(b._messages, []);
+    assert.equal(h.userPatcher._boxes.length, 1);
+
+    // Inlet 0, given or not, is Maxobj.message as before.
+    assert.equal(run({ varname: "add", message: "10", inlet: 0 }).completed, 1);
+    assert.equal(run({ varname: "add", message: "11" }).completed, 1);
+    assert.deepEqual(b._messages, [[10], [11]]);
+});
+
+test("encapsulate moves plain boxes into a new subpatcher and keeps their cord", () => {
+    const h = createHarness();
+    target(h);
+    const a = h.userPatcher.newdefault(10, 10, "button");
+    a.varname = "a";
+    a.boxtext = "button";
+    const p = h.userPatcher.newdefault(10, 60, "print", "x");
+    p.varname = "p";
+    h.userPatcher.connect(a, 0, p, 0);
+    const [r] = h.send({
+        id: "en", session_id: "s1", action: "encapsulate",
+        params: { varnames: ["a", "p"], subpatcher_name: "grp", subpatcher_varname: "grp" },
+    });
+    assert.equal(r.results.success, true);
+    assert.equal(h.userPatcher.getnamed("a"), null);
+    assert.equal(h.userPatcher.getnamed("p"), null);
+    const inner = h.userPatcher.getnamed("grp").subpatcher();
+    // The boxes are recreated from their text under the name "_enc_<old name>".
+    const moved = inner.getnamed("_enc_p");
+    assert.equal(moved.boxtext, "print x");
+    assert.equal(inner.getnamed("_enc_a").patchcords.outputs[0].dstobject, moved);
+});
+
+test("encapsulate refuses a subpatcher with objects inside and changes nothing (F-14)", () => {
+    const h = createHarness();
+    target(h);
+    const plain = h.userPatcher.newdefault(10, 60, "print", "x");
+    plain.varname = "plain";
+    const sub = h.userPatcher.newdefault(10, 10, "patcher", "inner");
+    sub.varname = "sub";
+    sub.boxtext = "p inner";
+    const child = sub.subpatcher().newdefault(0, 0, "print");
+    child.varname = "child";
+    const [r] = h.send({
+        id: "en", session_id: "s1", action: "encapsulate",
+        params: { varnames: ["plain", "sub"], subpatcher_name: "grp", subpatcher_varname: "grp" },
+    });
+    assert.equal(r.success, false);
+    assert.match(r.errors[0], /sub is a subpatcher with objects inside/);
+    assert.equal(h.userPatcher.getnamed("grp"), null, "no wrapper was made");
+    assert.equal(h.userPatcher.getnamed("plain"), plain);
+    assert.equal(h.userPatcher.getnamed("sub"), sub);
+    assert.equal(sub.subpatcher().getnamed("child"), child);
+
+    // An empty subpatcher has nothing to lose and is still encapsulated.
+    const empty = h.userPatcher.newdefault(10, 110, "patcher", "void");
+    empty.varname = "empty";
+    empty.boxtext = "p void";
+    const [ok] = h.send({
+        id: "en2", session_id: "s1", action: "encapsulate",
+        params: { varnames: ["empty"], subpatcher_name: "grp2", subpatcher_varname: "grp2" },
+    });
+    assert.equal(ok.results.success, true);
+});
+
+test("recreate_with_args restores cords to other boxes and reports none lost", () => {
+    const h = createHarness();
+    target(h);
+    const src = h.userPatcher.newdefault(10, 10, "button");
+    src.varname = "src";
+    const pk = h.userPatcher.newdefault(10, 60, "pack", "i", "i");
+    pk.varname = "pk";
+    pk.boxtext = "pack i i";
+    const dst = h.userPatcher.newdefault(10, 120, "print");
+    dst.varname = "dst";
+    h.userPatcher.connect(src, 0, pk, 0);
+    h.userPatcher.connect(pk, 0, dst, 0);
+    const [r] = h.send({ id: "rc", session_id: "s1", action: "recreate_with_args", params: { varname: "pk", new_args: "i i i" } });
+    assert.equal(r.results.success, true);
+    assert.equal(r.results.restored_inputs, 1);
+    assert.equal(r.results.restored_outputs, 1);
+    assert.equal(r.results.lost_cords, 0);
+    assert.notEqual(h.userPatcher.getnamed("pk"), pk);
+});
+
+test("recreate_with_args keeps one cord from a box to itself", () => {
+    const h = createHarness();
+    target(h);
+    const pk = h.userPatcher.newdefault(10, 10, "pack", "i", "i");
+    pk.varname = "pk";
+    pk.boxtext = "pack i i";
+    h.userPatcher.connect(pk, 0, pk, 1);
+    const [r] = h.send({ id: "rc", session_id: "s1", action: "recreate_with_args", params: { varname: "pk", new_args: "i i i" } });
+    assert.equal(r.results.restored_inputs, 0);
+    assert.equal(r.results.restored_outputs, 1);
+    assert.equal(r.results.lost_cords, 0);
+});
+
+test("recreate_with_args counts each cord from a box to itself once (F-16)", () => {
+    const h = createHarness();
+    target(h);
+    const src = h.userPatcher.newdefault(10, 10, "button");
+    src.varname = "src";
+    const pk = h.userPatcher.newdefault(10, 60, "pack", "i", "i", "i");
+    pk.varname = "pk";
+    pk.boxtext = "pack i i i";
+    h.userPatcher.connect(src, 0, pk, 0);
+    h.userPatcher.connect(pk, 0, pk, 1);
+    h.userPatcher.connect(pk, 0, pk, 2);
+    const [r] = h.send({ id: "rc", session_id: "s1", action: "recreate_with_args", params: { varname: "pk", new_args: "i i i i" } });
+    assert.equal(r.results.success, true);
+    assert.equal(r.results.restored_inputs, 1);   // from src
+    assert.equal(r.results.restored_outputs, 2);  // the two cords to itself
+    assert.equal(r.results.lost_cords, 0);
+});
+
+test("assign_varnames gives unnamed boxes the labels the listing showed", () => {
+    const h = createHarness();
+    target(h);
+    h.userPatcher.newdefault(10, 10, "button").varname = "named";
+    const anon = h.userPatcher.newdefault(10, 60, "print");
+    const [ls] = h.send({ id: "ls", session_id: "s1", action: "get_objects_in_patch", params: {} });
+    assert.deepEqual(ls.results.boxes.map((b) => b.box.varname), ["named", "obj-1"]);
+    const [avn] = h.send({ id: "avn", session_id: "s1", action: "assign_varnames", params: {} });
+    assert.deepEqual(avn.results.names, ["obj-1"]);
+    assert.equal(anon.varname, "obj-1");
+});
+
+test("on a name collision assign_varnames gives the suffixed label the listing showed (F-18)", () => {
+    const h = createHarness();
+    target(h);
+    const real = h.userPatcher.newdefault(10, 10, "button");
+    real.varname = "obj-1";
+    const anon = h.userPatcher.newdefault(10, 60, "print");
+    const anon2 = h.userPatcher.newdefault(10, 110, "print");
+    const taken = h.userPatcher.newdefault(10, 160, "print");
+    taken.varname = "obj-2";
+    const [ls] = h.send({ id: "ls", session_id: "s1", action: "get_objects_in_patch", params: {} });
+    const shown = ls.results.boxes.map((b) => b.box.varname);
+    assert.deepEqual(shown, ["obj-1", "obj-1-1", "obj-2-1", "obj-2"]);
+    const [avn] = h.send({ id: "avn", session_id: "s1", action: "assign_varnames", params: {} });
+    assert.deepEqual(avn.results.names, ["obj-1-1", "obj-2-1"]);
+    assert.deepEqual(h.userPatcher._boxes.map((b) => b.varname), shown);
+    assert.equal(real.varname, "obj-1");
+});
+
+test("a listing that fails while reading cords releases its temporary names (F-17)", () => {
+    const h = createHarness();
+    target(h);
+    const first = h.userPatcher.newdefault(10, 10, "button");
+    const anon = h.userPatcher.newdefault(10, 60, "print");
+    Object.defineProperty(anon, "patchcords", { get() { throw new Error("read failed"); } });
+    for (const action of ["get_objects_in_patch", "get_objects_in_selected"]) {
+        first.selected = anon.selected = 1;
+        h.userPatcher.wind.dirty = 0;
+        const [r] = h.send({ id: "ls", session_id: "s1", action, params: {} });
+        assert.equal(r.success, false);
+        assert.match(r.errors[0], /read failed/);
+        assert.equal(first.varname, "", action);
+        assert.equal(anon.varname, "", action);
+        assert.equal(h.userPatcher.wind.dirty, 0, action + " left the patch dirty");
+    }
+});
+
+// F-29 placement: the positions a batch gives its boxes. A faster scan must give the same ones.
+function batch_positions(h, ops) {
+    const [r] = h.send({
+        id: "bp", session_id: "s1", action: "batch_operations",
+        params: { stop_on_error: true, operations: [{ action: "get_avoid_rect_position", params: {} }].concat(ops) },
+    });
+    assert.equal(r.results.errors.length, 0);
+    return ops.map((o) => h.userPatcher.getnamed(o.params.varname).rect.slice(0, 2));
+}
+
+test("batch placement: boxes on separate rows keep the requested positions", () => {
+    const h = createHarness();
+    target(h);
+    const ops = [];
+    for (let i = 0; i < 10; i++) ops.push({ action: "add_object", params: { obj_type: "print", position: [0, 40 * i], varname: "r" + i } });
+    assert.equal(JSON.stringify(batch_positions(h, ops)), JSON.stringify(ops.map((o) => o.params.position)));
+});
+
+test("batch placement: boxes requested at one position spread along the row", () => {
+    const h = createHarness();
+    target(h);
+    const ops = [];
+    for (let i = 0; i < 6; i++) ops.push({ action: "add_object", params: { obj_type: "print", position: [0, 0], varname: "c" + i } });
+    assert.equal(JSON.stringify(batch_positions(h, ops)), "[[0,0],[59,0],[118,0],[177,0],[236,0],[295,0]]");
 });

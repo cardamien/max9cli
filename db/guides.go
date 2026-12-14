@@ -64,7 +64,17 @@ func SearchGuides(db *sql.DB, query string, limit int) (*internal.SearchResponse
 		return nil, fmt.Errorf("search articles: %w", err)
 	}
 
-	return &internal.SearchResponse{Results: results, Total: len(results), Limit: limit}, nil
+	// Total counts every match, not the rows the limit let through: it shrank with --limit, and the
+	// "more results" line the formatter prints from it never appeared.
+	var total int
+	if err := db.QueryRow(`SELECT
+		(SELECT COUNT(*) FROM tutorials WHERE title LIKE ?1 OR description LIKE ?1 OR content LIKE ?1) +
+		(SELECT COUNT(*) FROM articles WHERE title LIKE ?1 OR description LIKE ?1 OR content LIKE ?1)`,
+		"%"+query+"%").Scan(&total); err != nil {
+		return nil, fmt.Errorf("search guides: %w", err)
+	}
+
+	return &internal.SearchResponse{Results: results, Total: total, Limit: limit}, nil
 }
 
 // GetGuideByID returns full content of a tutorial or article.

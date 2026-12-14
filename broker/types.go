@@ -62,6 +62,7 @@ type Broker struct {
 
 	// Transactions (patcher locks; not enforced on forwarded requests)
 	txManager *TxManager
+	txConns   map[string]net.Conn // agent_id -> the connection that began its open transaction; guarded by mu
 
 	// Config
 	listenPath  string                      // the agents' Unix socket

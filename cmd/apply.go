@@ -69,7 +69,8 @@ func (r *applyReport) fail(code int) {
 	}
 }
 
-var templateNameRE = regexp.MustCompile(`^obj-\d+$`)
+// obj-N, or obj-N-K: the label ls and avn give an unnamed box when another box is already named obj-N.
+var templateNameRE = regexp.MustCompile(`^obj-\d+(-\d+)?$`)
 
 func specUsesTemplateNames(s *Spec) bool {
 	for _, r := range s.Remove {
@@ -105,7 +106,7 @@ func fileMD5(path string) (string, error) {
 }
 
 // currentIs reports whether the session's current patcher is the spec's file.
-func currentIs(rep *applyReport, abs, rel string) (bool, error) {
+func currentIs(rep *applyReport, abs string) (bool, error) {
 	rep.Requests++
 	resp, err := sendPatch("list_open_patchers", nil)
 	if err != nil {
@@ -116,18 +117,44 @@ func currentIs(rep *applyReport, abs, rel string) (bool, error) {
 		m, _ := p.(map[string]any)
 		cur, _ := m["is_current"].(bool)
 		fp, _ := m["filepath"].(string) // fmt.Sprint(nil) gave "<nil>", which could end with a name
-		if cur && (strings.HasSuffix(fp, abs) || (rel != "" && pathEndsWith(fp, rel))) {
+		if cur && samePatcherFile(fp, abs) {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-// pathEndsWith reports whether fp ends with the path p at a "/" boundary: "x.maxpat" must not match
-// "/patches/abcx.maxpat". Max's paths start with a volume name ("Macintosh HD:/Users/...").
-func pathEndsWith(fp, p string) bool {
-	p = strings.TrimPrefix(p, "./")
-	return fp == p || strings.HasSuffix(fp, "/"+p) || strings.HasSuffix(fp, ":"+p)
+// samePatcherFile reports whether fp, a path as Max reports it, is the file at the absolute path abs.
+// The two are compared as files, so a symlinked folder (/tmp and /private/tmp) still matches; a file that
+// is not on disk is compared by path. A relative spec path used to match any open patcher whose path ended
+// with it: a file of the same name in another folder was edited.
+func samePatcherFile(fp, abs string) bool {
+	want, werr := os.Stat(abs)
+	for _, cand := range maxPathCandidates(fp) {
+		if filepath.Clean(cand) == abs {
+			return true
+		}
+		if werr != nil {
+			continue
+		}
+		if st, err := os.Stat(cand); err == nil && os.SameFile(want, st) {
+			return true
+		}
+	}
+	return false
+}
+
+// maxPathCandidates turns a path from Max into the POSIX paths it can mean. Max writes "Volume:/path":
+// the boot volume's /path, or /Volumes/Volume/path on another disk.
+func maxPathCandidates(fp string) []string {
+	if strings.HasPrefix(fp, "/") {
+		return []string{fp}
+	}
+	vol, rest, ok := strings.Cut(fp, ":")
+	if !ok || !strings.HasPrefix(rest, "/") {
+		return nil
+	}
+	return []string{rest, "/Volumes/" + vol + rest}
 }
 
 // runApply is the whole apply sequence; it returns the report (exit code inside).
@@ -148,7 +175,6 @@ func runApply(specPath string, save, full, validate, skipBatch, dryRun bool) (*a
 		return rep, nil
 	}
 	abs, _ := filepath.Abs(spec.Patcher)
-	rel := filepath.Clean(spec.Patcher)
 
 	// 1. Offline validation (blocking: E-INLET, E-OUTLET, E-CONN; the rest warns).
 	if validate {
@@ -196,7 +222,7 @@ func runApply(specPath string, save, full, validate, skipBatch, dryRun bool) (*a
 	}
 
 	// 2. Target guard: sp only when the current target is not already this file.
-	ok, err := currentIs(rep, abs, rel)
+	ok, err := currentIs(rep, abs)
 	if err != nil {
 		return rep, err
 	}
@@ -206,7 +232,7 @@ func runApply(specPath string, save, full, validate, skipBatch, dryRun bool) (*a
 		if _, err := sendPatch("switch_to_patcher", map[string]any{"patcher_name": name}); err != nil {
 			return rep, err
 		}
-		if ok, err = currentIs(rep, abs, rel); err != nil {
+		if ok, err = currentIs(rep, abs); err != nil {
 			return rep, err
 		}
 		if !ok {
@@ -231,9 +257,74 @@ func runApply(specPath string, save, full, validate, skipBatch, dryRun bool) (*a
 		}
 		// Objects already in the patcher are updated in place, so a re-run converges instead of adding a
 		// duplicate. A changed box text keeps the box and its cords (recreate).
-		present, texts, err := applyPresent(rep)
+		present, texts, refused, err := applyPresent(rep)
 		if err != nil {
 			return rep, err
+		}
+		if refused != "" {
+			// A refused listing read as an empty patch: every object was then added as new.
+			rep.say("APPLY: the target cannot be listed, nothing sent: %s", refused)
+			rep.fail(exitTarget)
+			return rep, nil
+		}
+		// A UI box of another class under a declared name is refused, not replaced: replacing it would
+		// drop its state (a parameter's value and mapping), and updating it in place built the spec on the
+		// wrong object while apply reported success.
+		conflicts := 0
+		for _, o := range spec.Objects {
+			if now := texts[o.Name]; present[o.Name] && classConflict(o.TextTokens()[0], now.maxclass) {
+				rep.say("CLASS %s: spec %s, Max %s", o.Name, o.TextTokens()[0], now.maxclass)
+				rep.Mismatch = append(rep.Mismatch, fmt.Sprintf("CLASS %s: spec %s, Max %s", o.Name, o.TextTokens()[0], now.maxclass))
+				conflicts++
+			}
+		}
+		if conflicts > 0 {
+			rep.say("APPLY: %d object(s) of another class, nothing sent; remove or rename them, or fix the spec", conflicts)
+			rep.fail(exitMismatch)
+			return rep, nil
+		}
+		// A box that changes class is removed and added again by the batch. Its new text is tried first,
+		// under a spare name and removed at once: the original used to be removed before anything showed
+		// that the new box could be made, and a failed add left nothing.
+		probe := []batchOp{{Action: "get_avoid_rect_position", Params: map[string]any{}}}
+		for _, o := range spec.Objects {
+			if o.Existing || !present[o.Name] || !textChanged(o, texts[o.Name]) || o.TextTokens()[0] == texts[o.Name].class {
+				continue
+			}
+			spare := "m9-replace-" + o.Name
+			for present[spare] {
+				spare += "-x"
+			}
+			probe = append(probe, o.addOp(spare), batchOp{"remove_object", map[string]any{"varname": spare}})
+		}
+		if len(probe) > 1 {
+			rep.Requests++
+			pr, _, err := sendBatchChunked(probe)
+			if err != nil {
+				return rep, err
+			}
+			res, _ := pr.Result.(map[string]any)
+			el, _ := res["errors"].([]any)
+			if !pr.Success || len(el) > 0 {
+				for _, e := range pr.Errors {
+					rep.Errors = append(rep.Errors, "replace: "+e)
+				}
+				for _, e := range el {
+					em, _ := e.(map[string]any)
+					i, _ := numOf(em["index"])
+					name := ""
+					if p := probe[min(max(int(i), 0), len(probe)-1)].Params; p != nil {
+						name = strings.TrimPrefix(fmt.Sprint(p["varname"]), "m9-replace-")
+					}
+					rep.Errors = append(rep.Errors, fmt.Sprintf("replace %s: %v", name, em["error"]))
+				}
+				for _, e := range rep.Errors {
+					rep.say("BATCH ERROR %s", e)
+				}
+				rep.say("APPLY: a replacement cannot be made; the boxes in the patcher are unchanged, nothing else sent")
+				rep.fail(exitBatch)
+				return rep, nil
+			}
 		}
 		for _, o := range spec.Objects {
 			if o.Existing || !present[o.Name] || !textChanged(o, texts[o.Name]) {
@@ -312,7 +403,13 @@ func runApply(specPath string, save, full, validate, skipBatch, dryRun bool) (*a
 	if err != nil {
 		return rep, err
 	}
-	diffs := DiffReadback(spec, lsResp.Result, full)
+	var diffs []Mismatch
+	if lsResp.Success {
+		diffs = DiffReadback(spec, lsResp.Result, full)
+	} else {
+		// A refused listing is not an empty patch: an empty --full check passed on it.
+		diffs = []Mismatch{{Kind: "READBACK", Msg: "refused: " + strings.Join(lsResp.Errors, "; ")}}
+	}
 	for _, d := range diffs {
 		rep.say("%s", d.String())
 		if d.Warn {
@@ -365,8 +462,12 @@ func runApply(specPath string, save, full, validate, skipBatch, dryRun bool) (*a
 	waitConsoleQuiet(logPath) // Max writes an error line 20-45 ms after answering
 	readConsole(mark)
 
-	// 6. Save, wait for the file to change, diff the saved file.
-	if save {
+	// 6. Save, wait for the file to change, diff the saved file. A build that failed above is not saved:
+	// a half-built patch used to be written over the file after the exit code was already set.
+	if save && rep.Exit != 0 {
+		rep.Saved = "skipped"
+		rep.say("APPLY: not saved, the build failed (exit %d); the patcher in Max keeps the edits made", rep.Exit)
+	} else if save {
 		before, err := fileMD5(abs)
 		var beforeMod time.Time
 		if st, e := os.Stat(abs); e == nil {
@@ -434,14 +535,21 @@ func runApply(specPath string, save, full, validate, skipBatch, dryRun bool) (*a
 type boxNow struct{ class, text, maxclass string }
 
 // applyPresent reads the target once: which spec names already exist, and their current text.
-func applyPresent(rep *applyReport) (map[string]bool, map[string]boxNow, error) {
+// refused is the agent's reason when it does not answer the listing ("" when it does).
+func applyPresent(rep *applyReport) (present map[string]bool, texts map[string]boxNow, refused string, err error) {
 	rep.Requests++
 	resp, err := sendPatch("get_objects_in_patch", nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
-	present := map[string]bool{}
-	texts := map[string]boxNow{}
+	if !resp.Success {
+		if refused = strings.Join(resp.Errors, "; "); refused == "" {
+			refused = "no reason given"
+		}
+		return nil, nil, refused, nil
+	}
+	present = map[string]bool{}
+	texts = map[string]boxNow{}
 	for name, b := range parseReadback(resp.Result).boxes {
 		present[name] = true
 		t := normText(fmt.Sprint(b["text"]))
@@ -452,7 +560,7 @@ func applyPresent(rep *applyReport) (map[string]bool, map[string]boxNow, error) 
 		}
 		texts[name] = boxNow{class: cls, text: t, maxclass: mc}
 	}
-	return present, texts, nil
+	return present, texts, "", nil
 }
 
 // textChanged is true when an existing object's creation text differs from the spec. UI boxes report

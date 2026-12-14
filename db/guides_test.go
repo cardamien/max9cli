@@ -63,3 +63,34 @@ func TestGetGuideByID_NotFound(t *testing.T) {
 		t.Fatal("expected error for missing tutorial")
 	}
 }
+
+// F-21: Total is the number of matches, whatever the limit. Two tutorials match "Tutorial".
+func TestSearchGuides_TotalCountsEveryMatch(t *testing.T) {
+	dbPath := seedTestDB(t)
+	conn, _ := OpenDB(dbPath)
+	defer conn.Close()
+
+	for limit, want := range map[int][2]int{0: {0, 2}, 1: {1, 2}, 2: {2, 2}, 20: {2, 2}} {
+		resp, err := SearchGuides(conn, "Tutorial", limit)
+		if err != nil {
+			t.Fatalf("limit %d: %v", limit, err)
+		}
+		if len(resp.Results) != want[0] || resp.Total != want[1] {
+			t.Errorf("limit %d: %d result(s), total %d, want %d and %d", limit, len(resp.Results), resp.Total, want[0], want[1])
+		}
+	}
+}
+
+func TestSearchGuides_TutorialsBeforeArticles(t *testing.T) {
+	dbPath := seedTestDB(t)
+	conn, _ := OpenDB(dbPath)
+	defer conn.Close()
+
+	resp, err := SearchGuides(conn, "cycle~", 20) // one tutorial and one article mention cycle~
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Results) != 2 || resp.Results[0].SourceType != "tutorial" || resp.Results[1].SourceType != "article" {
+		t.Fatalf("results %+v", resp.Results)
+	}
+}

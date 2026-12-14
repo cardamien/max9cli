@@ -18,7 +18,10 @@ var sessionNewCmd = &cobra.Command{
 	Use:   "new",
 	Short: "Generate a new session ID",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		id := transport.ForceNewSessionID("")
+		id, err := transport.NewSessionID("")
+		if err != nil {
+			return fmt.Errorf("no new session: %v", err)
+		}
 		fmt.Println(id)
 		if active, source := transport.ResolveSessionID(flagSession, ""); source != "file" {
 			fmt.Fprintf(os.Stderr, "note: wrote the shared session file, but %s is active (%s) and takes precedence\n", source, active)
@@ -31,7 +34,10 @@ var sessionShowCmd = &cobra.Command{
 	Use:   "show",
 	Short: "Show current session ID (source on stderr)",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		id, source := transport.ResolveSessionID(flagSession, "")
+		id, source, err := transport.ResolveSessionIDStrict(flagSession, "")
+		if err != nil {
+			return fmt.Errorf("no stored session: %v", err)
+		}
 		fmt.Println(id)
 		fmt.Fprintf(os.Stderr, "source: %s\n", source)
 		return nil

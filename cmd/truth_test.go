@@ -240,3 +240,53 @@ func hasFlag(r *truthResult, prefix string) bool {
 	}
 	return false
 }
+
+// staff-audit P1.6: truth answers, for findings F-13 and F-22.
+
+// F-13: a question about a list the refpage does not have is not answered (refpage silent, exit 3).
+func TestTruthListQuestionWithoutEntriesIsSilent(t *testing.T) {
+	fakeInstall(t)
+	// need~ has an outlet list and no inlet list.
+	r := runTruth("need~", "inlets", "", 4, "")
+	if !r.Silent || r.NoRefpage || !hasFlag(r, "refpage-silent:") {
+		t.Errorf("Silent %v NoRefpage %v flags %v", r.Silent, r.NoRefpage, r.Flags)
+	}
+	_, err := runCLI(t, newFakeMax(), "truth", "need~", "-q", "inlets")
+	if ec, ok := err.(*exitCodeError); !ok || ec.code != 3 {
+		t.Errorf("exit: %v, want 3", err)
+	}
+	// With entries, the list is the answer.
+	if r := runTruth("need~", "outlets", "", 4, ""); r.Silent || !strings.Contains(evidenceText(r), "outlets: out0 [signal] Out") {
+		t.Errorf("outlets: Silent %v\n%s", r.Silent, evidenceText(r))
+	}
+	// Several objects: exit 3 only when every refpage is silent.
+	if _, err := runCLI(t, newFakeMax(), "truth", "need~", "blip~", "-q", "inlets"); err != nil {
+		t.Errorf("need~ silent, blip~ answers: %v, want exit 0", err)
+	}
+}
+
+func TestTruthKeepsLiteralAngleBrackets(t *testing.T) {
+	fakeInstall(t)
+	p := filepath.Join(truthC74(), "docs", "refpages", "max-ref", "fld.maxref.xml")
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	os.WriteFile(p, []byte(`<c74object name="fld" module="max"><digest>Fields</digest><description>Fields.</description>
+	<methodlist>
+		<method name="fetch"><digest>Fetch a step</digest><description>Sends fetch &lt;index&gt; &lt;pitch&gt; out the outlet, when a &lt; b or c &gt; d holds.</description></method>
+	</methodlist>
+</c74object>`), 0o644)
+	r := runTruth("fld", "what does the fetch message output?", "", 4, "")
+	all := evidenceText(r)
+	if !strings.Contains(all, "method fetch") {
+		t.Fatalf("fetch method not shown:\n%s", all)
+	}
+	// F-22: escaped angle brackets in refpage text are the text itself and stay.
+	want := "method fetch: Fetch a step | Sends fetch <index> <pitch> out the outlet, when a < b or c > d holds."
+	if !strings.Contains(all, want) {
+		t.Errorf("want %q in:\n%s", want, all)
+	}
+	// Real markup inside a description is still read as markup, not shown.
+	r = runTruth("blip~", "what is the blip description and time format?", "", 4, "")
+	if all := evidenceText(r); strings.Contains(all, "<link") || strings.Contains(all, "</link>") {
+		t.Errorf("markup shown:\n%s", all)
+	}
+}

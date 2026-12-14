@@ -17,10 +17,14 @@ func socketPath() string {
 	return transport.ResolveSocketPath(flagSocket)
 }
 
-// sessionID returns the resolved session ID.
-func sessionID() string {
-	id, _ := transport.ResolveSessionID(flagSession, "")
-	return id
+// sessionID returns the resolved session ID, or an error when the shared session file holds none and
+// a new one cannot be stored (each command would then run under a different session).
+func sessionID() (string, error) {
+	id, _, err := transport.ResolveSessionIDStrict(flagSession, "")
+	if err != nil {
+		return "", fmt.Errorf("cannot store the session ID (%v); fix the file or pass --session", err)
+	}
+	return id, nil
 }
 
 // sendFunc is the transport used by sendPatch. Tests replace it with a fake.
@@ -29,7 +33,11 @@ var sendFunc = transport.Send
 // sendPatch sends a command to Max and returns the response.
 func sendPatch(action string, params map[string]any) (*transport.Response, error) {
 	noteAction(action, params)
-	resp, err := sendFunc(socketPath(), sessionID(), action, params)
+	sid, err := sessionID()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := sendFunc(socketPath(), sid, action, params)
 	if err == nil && resp != nil {
 		normalizeRefusal(resp)
 	}

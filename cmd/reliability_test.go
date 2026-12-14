@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -96,12 +97,17 @@ func TestNumericArgumentsAreChecked(t *testing.T) {
 	}
 }
 
-func TestPathEndsWithBoundary(t *testing.T) {
-	if pathEndsWith("Macintosh HD:/p/abcx.maxpat", "x.maxpat") {
+// Was TestPathEndsWithBoundary. Its second assertion pinned the suffix match F-5 removed ("p/x.maxpat"
+// matched any open /…/p/x.maxpat): the target is now compared as a whole path.
+func TestPatcherPathBoundary(t *testing.T) {
+	if samePatcherFile("Macintosh HD:/p/abcx.maxpat", "/p/x.maxpat") {
 		t.Error("x.maxpat matched abcx.maxpat")
 	}
-	if !pathEndsWith("Macintosh HD:/p/x.maxpat", "x.maxpat") || !pathEndsWith("Macintosh HD:/p/x.maxpat", "p/x.maxpat") {
-		t.Error("real suffix not matched")
+	if !samePatcherFile("Macintosh HD:/p/x.maxpat", "/p/x.maxpat") {
+		t.Error("the same path was not matched")
+	}
+	if samePatcherFile("Macintosh HD:/q/p/x.maxpat", "/p/x.maxpat") {
+		t.Error("a path that only ends with the wanted one matched")
 	}
 }
 
@@ -171,5 +177,138 @@ func TestConsoleStateResetAfterCommand(t *testing.T) {
 	finishConsoleCheck(new(strings.Builder))
 	if autoConsole.off || autoConsole.active || autoConsole.tokens != nil {
 		t.Fatalf("console state left over: %+v", autoConsole)
+	}
+}
+
+// staff-audit P1.6: lookup commands, for findings F-11 and F-23.
+
+func TestSearchCommandsJSONWithResults(t *testing.T) {
+	dbPath := seedCmdTestDB(t)
+	for _, argv := range [][]string{
+		{"search", "cycle~"}, {"doc", "search", "cycle~"}, {"help", "search", "frequency"}, {"guide", "cycle~"},
+	} {
+		out, err := runCLI(t, newFakeMax(), append([]string{"--db", dbPath, "--json"}, argv...)...)
+		var v struct {
+			Results []map[string]any `json:"results"`
+		}
+		if err != nil || json.Unmarshal([]byte(out), &v) != nil || len(v.Results) == 0 {
+			t.Errorf("%v: want JSON with results, err=%v out=%q", argv, err, out)
+		}
+	}
+}
+
+// F-23: with --json, a search without results prints the usual object with an empty list.
+func TestSearchCommandsEmptyJSON(t *testing.T) {
+	dbPath := seedCmdTestDB(t)
+	for _, argv := range [][]string{
+		{"search", "unmatchedword"}, {"doc", "search", "unmatchedword"}, {"help", "search", "unmatchedword"},
+		{"guide", "unmatchedword"},
+	} {
+		out, err := runCLI(t, newFakeMax(), append([]string{"--db", dbPath, "--json"}, argv...)...)
+		var v struct {
+			Results *[]map[string]any `json:"results"`
+			Total   *int              `json:"total"`
+			Limit   *int              `json:"limit"`
+		}
+		if err != nil || json.Unmarshal([]byte(out), &v) != nil || v.Results == nil || len(*v.Results) != 0 || v.Total == nil || *v.Total != 0 || v.Limit == nil {
+			t.Errorf("%v: err=%v stdout=%q, want {results: [], total: 0, limit: N}", argv, err, out)
+		}
+		// Plain output is unchanged: nothing on stdout.
+		if out, err := runCLI(t, newFakeMax(), append([]string{"--db", dbPath}, argv...)...); err != nil || out != "" {
+			t.Errorf("%v plain: err=%v stdout=%q, want empty stdout", argv, err, out)
+		}
+	}
+}
+
+func TestDBVerifyFindsDamageOutsideMetadata(t *testing.T) {
+	dbPath := seedCmdTestDB(t)
+	// Overwrite the root page of the objects table; the metadata table stays readable.
+	conn, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root, pageSize int64
+	if err := conn.QueryRow(`SELECT rootpage FROM sqlite_master WHERE name = 'objects'`).Scan(&root); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.QueryRow(`PRAGMA page_size`).Scan(&pageSize); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	fh, err := os.OpenFile(dbPath, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fh.WriteAt(bytes.Repeat([]byte{0xFF}, int(pageSize)), (root-1)*pageSize); err != nil {
+		t.Fatal(err)
+	}
+	fh.Close()
+
+	// F-11: db verify checks the whole file, not the schema version alone.
+	out, err := runCLI(t, newFakeMax(), "--db", dbPath, "db", "verify")
+	if err == nil || !strings.Contains(err.Error(), "database is damaged") || strings.Contains(out, "Status: OK") {
+		t.Fatalf("db verify on a damaged database: err=%v out=%q", err, out)
+	}
+	sound := seedCmdTestDB(t)
+	if out, err := runCLI(t, newFakeMax(), "--db", sound, "db", "verify"); err != nil || !strings.Contains(out, "Integrity: ok\nStatus: OK") {
+		t.Fatalf("db verify on a sound database: err=%v out=%q", err, out)
+	}
+	if out, err := runCLI(t, newFakeMax(), "--db", dbPath, "doc", "cycle~"); err == nil || !strings.Contains(err.Error(), "malformed") {
+		t.Fatalf("doc on the damaged database: err=%v out=%q, want a malformed-database error", err, out)
+	}
+}
+
+// staff-audit P1.8: `session new` and `session show` on the shared session file, for finding F-26.
+
+// sessionCLI runs a session subcommand with no --session flag and no session environment, under home.
+func sessionCLI(t *testing.T, home, sub string) string {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv(transport.EnvSession, "")
+	t.Setenv(transport.EnvSessionFrom, "")
+	out, err := runCLI(t, newFakeMax(), "--session", "", "session", sub)
+	if err != nil {
+		t.Fatalf("session %s: %v\n%s", sub, err, out)
+	}
+	return strings.TrimSpace(out)
+}
+
+func TestSessionNewThenShowAgree(t *testing.T) {
+	home := t.TempDir()
+	first := sessionCLI(t, home, "show") // creates the file
+	if again := sessionCLI(t, home, "show"); again != first || !strings.HasPrefix(first, "sess_") {
+		t.Fatalf("show twice: %q then %q", first, again)
+	}
+	rotated := sessionCLI(t, home, "new")
+	if rotated == first || !strings.HasPrefix(rotated, "sess_") {
+		t.Fatalf("new: %q (was %q)", rotated, first)
+	}
+	if shown := sessionCLI(t, home, "show"); shown != rotated {
+		t.Fatalf("show after new: %q, want %q", shown, rotated)
+	}
+}
+
+func TestSessionCommandsFailWithoutAWritableFile(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".max9cli", "session"), 0o700); err != nil { // a directory at the file's path
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv(transport.EnvSession, "")
+	t.Setenv(transport.EnvSessionFrom, "")
+	// F-26: no command claims a session that no later command would see.
+	fm := newFakeMax()
+	for _, args := range [][]string{{"session", "new"}, {"session", "show"}, {"session", "list"}} {
+		out, err := runCLI(t, fm, append([]string{"--session", ""}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), "session") || strings.Contains(out, "sess_") {
+			t.Fatalf("%v: err=%v out=%q, want a session file error and no id", args, err, out)
+		}
+	}
+	if len(fm.calls) != 0 {
+		t.Fatalf("sent to Max without a session: %v", fm.calls)
+	}
+	// An explicit session needs no file.
+	if out, err := runCLI(t, fm, "--session", "mine", "session", "show"); err != nil || strings.TrimSpace(out) != "mine" {
+		t.Fatalf("--session mine: %q, %v", out, err)
 	}
 }

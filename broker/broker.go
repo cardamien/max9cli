@@ -2,6 +2,7 @@ package broker
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -76,6 +77,7 @@ func New(socketPath, listenPath string) *Broker {
 		agents:      make(map[string]*AgentState),
 		registry:    NewRegistry(),
 		txManager:   NewTxManager(),
+		txConns:     make(map[string]net.Conn),
 		socketPath:  socketPath,
 		listenPath:  listenPath,
 		peerUID:     peerUID,
@@ -242,14 +244,20 @@ func (b *Broker) handleBrokerMessage(conn net.Conn, msg BrokerMessage) {
 			resp.Error = err.Error()
 		} else {
 			resp.Success = true
+			b.mu.Lock()
+			b.txConns[msg.AgentID] = conn // released when this connection drops (handleAgentDisconnect)
+			b.mu.Unlock()
 		}
 		data, _ := json.Marshal(resp)
-		conn.Write(append(data, '\n'))
+		writeToAgent(conn, append(data, '\n'))
 	case "tx_end":
 		b.txManager.End(msg.AgentID)
+		b.mu.Lock()
+		delete(b.txConns, msg.AgentID)
+		b.mu.Unlock()
 		resp := BrokerMessage{Type: "tx_end_ack", Success: true}
 		data, _ := json.Marshal(resp)
-		conn.Write(append(data, '\n'))
+		writeToAgent(conn, append(data, '\n'))
 	default:
 		resp := BrokerMessage{
 			Type:    "error",
@@ -257,7 +265,7 @@ func (b *Broker) handleBrokerMessage(conn net.Conn, msg BrokerMessage) {
 			Error:   fmt.Sprintf("unknown broker message type: %s", msg.Type),
 		}
 		data, _ := json.Marshal(resp)
-		conn.Write(append(data, '\n'))
+		writeToAgent(conn, append(data, '\n'))
 	}
 }
 
@@ -284,7 +292,7 @@ func (b *Broker) handleRegister(conn net.Conn, msg BrokerMessage) {
 		b.mu.Unlock()
 	}
 	data, _ := json.Marshal(resp)
-	conn.Write(append(data, '\n'))
+	writeToAgent(conn, append(data, '\n'))
 }
 
 // handleDeregister removes an agent from the registry and the scope tracker.
@@ -300,15 +308,19 @@ func (b *Broker) handleDeregister(conn net.Conn, msg BrokerMessage) {
 		Success: true,
 	}
 	data, _ := json.Marshal(resp)
-	conn.Write(append(data, '\n'))
+	writeToAgent(conn, append(data, '\n'))
 }
 
 // forwardToMax strips broker-specific fields, sends the request to Max, and
 // returns the response to the agent. maxConnMu serializes concurrent requests.
 func (b *Broker) forwardToMax(conn net.Conn, raw []byte) {
 	// Decode into a generic map so we can strip broker-only fields.
+	// Numbers stay as written (UseNumber): through float64 an integer id above 2^53 came back changed,
+	// and so did such a number in params on its way to Max.
 	var req map[string]any
-	if err := json.Unmarshal(raw, &req); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&req); err != nil {
 		sendErrorToAgent(conn, "", fmt.Sprintf("invalid JSON: %v", err))
 		return
 	}
@@ -352,6 +364,14 @@ func (b *Broker) forwardToMax(conn net.Conn, raw []byte) {
 		}
 	}
 	// Forward the response to the agent, outside maxConnMu so a slow agent cannot stall the others.
+	writeToAgent(conn, line)
+}
+
+// writeToAgent writes one reply to an agent with its own deadline and closes the connection when the write
+// fails. Only forwarded replies set a deadline before, and nothing reset it: on a connection idle for more
+// than maxIOTimeout after a forward, a control message (register, tx_begin) took effect but its
+// acknowledgement could no longer be written, and the error was ignored.
+func writeToAgent(conn net.Conn, line []byte) {
 	conn.SetWriteDeadline(time.Now().Add(maxIOTimeout))
 	if _, err := conn.Write(line); err != nil {
 		conn.Close()
@@ -416,7 +436,10 @@ func newRequestID() string {
 	return hex.EncodeToString(b)
 }
 
-// handleAgentDisconnect removes the agent identified by conn from the registry.
+// handleAgentDisconnect releases everything conn owns: every agent registered over it, and every
+// transaction begun over it, whatever agent id it named. Only the first registration was released before,
+// and a transaction begun without a registration stayed locked until its timeout. An agent that has since
+// registered again over another connection belongs to that one and is kept.
 func (b *Broker) handleAgentDisconnect(conn net.Conn) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -425,7 +448,12 @@ func (b *Broker) handleAgentDisconnect(conn net.Conn) {
 			b.registry.Deregister(id)
 			delete(b.agents, id)
 			b.txManager.CleanAgent(id)
-			break
+		}
+	}
+	for id, c := range b.txConns {
+		if c == conn {
+			b.txManager.CleanAgent(id)
+			delete(b.txConns, id)
 		}
 	}
 }
@@ -443,5 +471,5 @@ func sendErrorToAgentID(conn net.Conn, id any, errMsg string) {
 		"errors":  []string{errMsg},
 	}
 	data, _ := json.Marshal(resp)
-	conn.Write(append(data, '\n'))
+	writeToAgent(conn, append(data, '\n'))
 }

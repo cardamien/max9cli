@@ -1,8 +1,8 @@
 
 autowatch = 1; // 1
-const AGENT_VERSION = "0.12.0";
+const AGENT_VERSION = "0.12.1";
 // Fingerprint of this file, written by embed_dispatcher.py (sha256 of the file with this value blank, 12 hex).
-const AGENT_CODE_HASH = "389b529b4a82";
+const AGENT_CODE_HASH = "254c898431cd";
 inlets = 1; // Receive network messages here
 outlets = 2; // For status, responses
 
@@ -813,13 +813,17 @@ function anything() {
                 }
                 send_response(data.request_id, session_list);
                 break;
-            case "session_destroy":
-                if (data.session_id) {
-                    delete sessions[data.session_id];
-                    delete expired_sessions[data.session_id];
+            case "session_destroy": {
+                // The session to remove is named in params. data.session_id is the caller's own (the
+                // envelope wins over params), so reading it removed the caller's session instead.
+                const doomed = data.params ? data.params.session_id : null;
+                if (doomed) {
+                    delete sessions[doomed];
+                    delete expired_sessions[doomed];
                     unwatch_unused();  // the destroyed session's patchers may have no other watcher
                 }
                 break;
+            }
 
             // --- Extended Maxobj methods ---
             case "getboxattr":
@@ -1575,7 +1579,14 @@ function execute_single_action(data) {
         case "set_message_text":
             set_message_text(data.varname, data.new_text); return null;
         case "send_message_to_object":
-            send_message_to_object(data.varname, data.message); return null;
+            // As the single action does: a batch used to drop the inlet and send to inlet 0.
+            if (data.inlet) {
+                check_protected_patcher();
+                send_message_to_inlet(data.varname, data.inlet, data.message);
+            } else {
+                send_message_to_object(data.varname, data.message);
+            }
+            return null;
         case "send_bang_to_object":
             send_bang_to_object(data.varname); return null;
         case "set_number":
@@ -1691,7 +1702,7 @@ function assign_varnames_handler(request_id) {
         const vn = obj.varname || "";
         if (vn.substring(0, 8) === "maxmcpid") return;
         if (!vn) {
-            obj.varname = "obj-" + index;
+            obj.varname = listing_label(index);  // the label ls showed, suffix included
             assigned.push(obj.varname);
         }
         index++;
@@ -2817,14 +2828,15 @@ function get_objects_in_patch(request_id) {
     listing_temp_set = new Set();
     listing_was_dirty = !!(current_patcher.wind && current_patcher.wind.dirty);
 
-    // Use apply (not applydeep) to only get objects in current patcher, not nested
-    current_patcher.apply(label_unnamed);
-    current_patcher.apply(collect_objects);
-    var patcher_dict = {};
-    patcher_dict["boxes"] = boxes;
-    patcher_dict["lines"] = lines;
-
+    // The temporary names are released whatever fails: a box whose cords could not be read threw before
+    // the try block below began, and the labels stayed in the patch.
     try {
+        // Use apply (not applydeep) to only get objects in current patcher, not nested
+        current_patcher.apply(label_unnamed);
+        current_patcher.apply(collect_objects);
+        var patcher_dict = {};
+        patcher_dict["boxes"] = boxes;
+        patcher_dict["lines"] = lines;
         outlet(1, "response", split_long_string(JSON.stringify({"request_id": request_id, "results": patcher_dict}, null, 0), 2500));
     } finally {
         release_listing_names();
@@ -2840,13 +2852,12 @@ function get_objects_in_selected(request_id) {
     listing_was_dirty = !!(current_patcher.wind && current_patcher.wind.dirty);
 
     const selected = function (obj) { return obj.selected; };
-    current_patcher.applyif(label_unnamed, selected);
-    current_patcher.applyif(collect_objects, selected);
-    var patcher_dict = {};
-    patcher_dict["boxes"] = boxes;
-    patcher_dict["lines"] = lines;
-
     try {
+        current_patcher.applyif(label_unnamed, selected);
+        current_patcher.applyif(collect_objects, selected);
+        var patcher_dict = {};
+        patcher_dict["boxes"] = boxes;
+        patcher_dict["lines"] = lines;
         outlet(1, "response", split_long_string(JSON.stringify({"request_id": request_id, "results": patcher_dict}, null, 0), 2500));
     } finally {
         release_listing_names();
@@ -2858,11 +2869,19 @@ function get_objects_in_selected(request_id) {
 // unnamed box that same name for good. Every box is labelled before any cord is read: labelling while
 // collecting left a cord to an unnamed box later in the patch with an empty destination. A label a real box
 // already has gets a suffix, or the two boxes shared one name in the listing.
+// The one rule for an unnamed box's label, used by the listings and by avn: "obj-<index>", with "-<k>" when
+// a box already has that name. avn used to skip the suffix: it gave the box the name another box had,
+// while ls had shown "obj-<index>-1".
+function listing_label(index) {
+    let name = "obj-" + index;
+    for (let k = 1; current_patcher.getnamed(name); k++) name = "obj-" + index + "-" + k;
+    return name;
+}
+
 function label_unnamed(obj) {
     if (obj.varname.substring(0, 8) == "maxmcpid") return;
     if (!obj.varname) {
-        let name = "obj-" + obj_count;
-        for (let k = 1; current_patcher.getnamed(name); k++) name = "obj-" + obj_count + "-" + k;
+        const name = listing_label(obj_count);
         obj.varname = name;
         listing_temp_names.push(obj);
         listing_temp_set.add(name);
@@ -3020,6 +3039,20 @@ const RECREATE_CONTENT_BOXES = new Set(["message", "comment", "textedit", "numbe
     "matrixctrl", "radiogroup", "incdec", "panel", "fpic", "bpatcher", "attrui", "preset", "number~", "gain~",
     "meter~", "scope~", "spectroscope~", "swatch", "playbar", "filtergraph~"]);
 
+// The cords from a box to itself, each once, from whichever patchcords list holds them.
+function self_cords(obj) {
+    const seen = new Set();
+    const out = [];
+    for (const c of [...(obj.patchcords.outputs || []), ...(obj.patchcords.inputs || [])]) {
+        if (c.srcobject !== obj || c.dstobject !== obj) continue;
+        const key = c.srcoutlet + ":" + c.dstinlet;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(c);
+    }
+    return out;
+}
+
 function recreate_with_args(request_id, var_name, new_args) {
     var obj = current_patcher.getnamed(var_name);
     if (!obj) {
@@ -3053,14 +3086,16 @@ function recreate_with_args(request_id, var_name, new_args) {
 
     // Keep the connected boxes themselves, not their names: a box without a scripting name used to lose its
     // cord while the reply still counted it as restored.
+    // Max 9.2.1 lists a cord from a box to itself under inputs only (checked live 2026-12-14): skipping it
+    // there dropped it on rc / rt. self_cords takes it from either list, once.
     const outputs = [];
     const inputs = [];
     for (const c of obj.patchcords.outputs || []) {
-        outputs.push({src_outlet: c.srcoutlet, dst: c.dstobject, dst_inlet: c.dstinlet});
+        if (c.dstobject !== obj) outputs.push({src_outlet: c.srcoutlet, dst: c.dstobject, dst_inlet: c.dstinlet});
     }
+    for (const c of self_cords(obj)) outputs.push({src_outlet: c.srcoutlet, dst: obj, dst_inlet: c.dstinlet});
     for (const c of obj.patchcords.inputs || []) {
-        if (c.srcobject === obj) continue;  // a cord to itself is already in outputs
-        inputs.push({src: c.srcobject, src_outlet: c.srcoutlet, dst_inlet: c.dstinlet});
+        if (c.srcobject !== obj) inputs.push({src: c.srcobject, src_outlet: c.srcoutlet, dst_inlet: c.dstinlet});
     }
 
     // A [p] box holds its contents in the box itself: recreating it gave an empty subpatcher
@@ -3107,8 +3142,10 @@ function recreate_with_args(request_id, var_name, new_args) {
     for (const c of inputs) {
         try { current_patcher.connect(c.src, c.src_outlet, new_obj, c.dst_inlet); } catch (e) { /* counted below */ }
     }
-    const restored_out = (new_obj.patchcords.outputs || []).length;
-    const restored_in = (new_obj.patchcords.inputs || []).length - (outputs.some(o => o.dst === obj) ? 1 : 0);
+    // A cord from the box to itself is counted once, with the outputs.
+    const restored_out = (new_obj.patchcords.outputs || []).filter(c => c.dstobject !== new_obj).length
+        + self_cords(new_obj).length;
+    const restored_in = (new_obj.patchcords.inputs || []).filter(c => c.srcobject !== new_obj).length;
     const lost = outputs.length + inputs.length - restored_out - restored_in;
     if (lost > 0) post(`Recreated ${var_name} lost ${lost} cord(s): the new text has fewer inlets or outlets\n`);
 
@@ -3380,6 +3417,14 @@ function encapsulate(request_id, varnames, subpatcher_name, subpatcher_varname) 
             }};
             outlet(1, "response", JSON.stringify(result));
             return;
+        }
+        // The boxes are recreated from their text. A [p] box holds its contents in the box itself: it
+        // came back empty and the original was removed, with success reported. Refuse before any change.
+        const typed = String(obj.boxtext || "").trim().split(/\s+/)[0];
+        const inner = (typed === "p" || typed === "patcher") && obj.subpatcher ? obj.subpatcher() : null;
+        if (inner && inner.firstobject) {
+            throw new Error(`${vn} is a subpatcher with objects inside; encapsulating it would empty it. `
+                + `Leave it out, or move its contents first`);
         }
         varname_set[vn] = true;
         objects.push({

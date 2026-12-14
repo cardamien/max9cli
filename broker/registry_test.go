@@ -104,3 +104,50 @@ func TestZoneOverlapRejected(t *testing.T) {
 		t.Errorf("non-overlapping zone should succeed: %v", err)
 	}
 }
+
+// F-19: a readonly agent coexists with any mode, whichever registers first.
+func TestReadonlyCoexistsInEitherOrder(t *testing.T) {
+	r := NewRegistry()
+	if err := r.Register("x", "s1", "exclusive", "P.maxpat", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Register("ro", "s2", "readonly", "P.maxpat", nil, nil); err != nil {
+		t.Fatalf("readonly after exclusive: %v", err)
+	}
+
+	r = NewRegistry()
+	if err := r.Register("ro", "s2", "readonly", "P.maxpat", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Register("ro2", "s3", "readonly", "P.maxpat", nil, nil); err != nil {
+		t.Fatalf("readonly after readonly: %v", err)
+	}
+	if err := r.Register("x", "s1", "exclusive", "P.maxpat", nil, nil); err != nil {
+		t.Fatalf("exclusive after readonly: %v", err)
+	}
+	// The exclusive claim made after the readonly ones still blocks writers.
+	if err := r.Register("x2", "s4", "exclusive", "P.maxpat", nil, nil); err == nil {
+		t.Fatal("a second exclusive claim must be refused")
+	}
+	if err := r.Register("sh", "s5", "shared", "P.maxpat", nil, nil); err == nil {
+		t.Fatal("a shared claim on an exclusive patcher must be refused")
+	}
+	// A readonly agent's zone does not block a shared agent's overlapping zone.
+	r = NewRegistry()
+	z := &Zone{X: 0, Y: 0, Width: 100, Height: 100}
+	_ = r.Register("ro", "s1", "readonly", "P.maxpat", nil, z)
+	if err := r.Register("sh", "s2", "shared", "P.maxpat", nil, z); err != nil {
+		t.Fatalf("shared over a readonly zone: %v", err)
+	}
+}
+
+func TestExclusiveAfterSharedIsRefused(t *testing.T) {
+	r := NewRegistry()
+	_ = r.Register("sh", "s1", "shared", "P.maxpat", nil, nil)
+	if err := r.Register("x", "s2", "exclusive", "P.maxpat", nil, nil); err == nil {
+		t.Fatal("exclusive after shared must be refused")
+	}
+	if err := r.Register("x", "s2", "exclusive", "Q.maxpat", nil, nil); err != nil {
+		t.Fatalf("another patcher is free: %v", err)
+	}
+}

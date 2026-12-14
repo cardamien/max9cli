@@ -38,6 +38,11 @@ func (r *Registry) Register(agentID, sessionID, scopeMode, patcherScope string, 
 			if existing.AgentID == agentID {
 				continue // re-registering replaces this agent's own entry; it cannot conflict with itself
 			}
+			if existing.ScopeMode == "readonly" {
+				// readonly coexists with any mode (rules/broker.md), whichever registers first: a readonly
+				// agent used to count as a shared one here and blocked a later exclusive claim.
+				continue
+			}
 			if !patchersOverlap(existing.PatcherScope, existing.PatcherTree, patcherScope, patcherTree) {
 				continue
 			}

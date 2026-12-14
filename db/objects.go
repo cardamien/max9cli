@@ -130,8 +130,9 @@ func ListObjects(db *sql.DB, module, prefix, category string, limit int) (*inter
 		args = append(args, module)
 	}
 	if prefix != "" {
-		conditions = append(conditions, "name LIKE ?")
-		args = append(args, prefix+"%")
+		// The prefix is literal text: LIKE's own % and _ are escaped (--prefix % listed every object).
+		conditions = append(conditions, `name LIKE ? ESCAPE '\'`)
+		args = append(args, strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(prefix)+"%")
 	}
 	if category != "" {
 		conditions = append(conditions, "category = ?")

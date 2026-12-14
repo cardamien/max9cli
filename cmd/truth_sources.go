@@ -47,9 +47,17 @@ var (
 	spacePunRE = regexp.MustCompile(`\s+([.,;:)!?])`)
 )
 
-// truthNorm strips tags and entities and collapses white space.
+// truthNorm strips tags and entities and collapses white space. For text that may still hold markup (the
+// DB's copies, and both sides of the DB comparison).
 func truthNorm(t string) string {
-	t = html.UnescapeString(tagRE.ReplaceAllString(t, " "))
+	return truthPlain(tagRE.ReplaceAllString(t, " "))
+}
+
+// truthPlain collapses white space in text the XML decoder has already read: its markup is gone, so a "<"
+// left in it is the refpage's own text. Stripping tags here removed message fields written <index> <pitch>
+// and everything between two comparison operators.
+func truthPlain(t string) string {
+	t = html.UnescapeString(t)
 	t = strings.TrimSpace(spaceRE.ReplaceAllString(t, " "))
 	return spacePunRE.ReplaceAllString(openParRE.ReplaceAllString(t, "$1"), "$1")
 }
@@ -402,7 +410,7 @@ func lineOf(lines []string, needles ...string) int {
 }
 
 func digestDesc(el *xnode) string {
-	return truthNorm(el.find("digest").text()) + " | " + truthNorm(el.find("description").text())
+	return truthPlain(el.find("digest").text()) + " | " + truthPlain(el.find("description").text())
 }
 
 // refpageFacts reads one refpage into facts: object, inlets, outlets, objargs, attributes, methods.
@@ -418,7 +426,7 @@ func refpageFacts(path string) ([]*refFact, error) {
 		return nil, fmt.Errorf("xml-parse-failed: %v", err)
 	}
 	var F []*refFact
-	F = append(F, &refFact{Kind: "object", Label: root.attrs["name"], Text: truthNorm(root.find("digest").text()) + " | " + truthNorm(root.find("description").text()), Line: lineOf(lines, "<digest>")})
+	F = append(F, &refFact{Kind: "object", Label: root.attrs["name"], Text: truthPlain(root.find("digest").text()) + " | " + truthPlain(root.find("description").text()), Line: lineOf(lines, "<digest>")})
 	for _, l := range [][2]string{{"inletlist", "inlet"}, {"outletlist", "outlet"}, {"apiinletlist", "inlet"}, {"apioutletlist", "outlet"}} {
 		for _, el := range root.iter(l[0] + "/" + l[1]) {
 			id := el.attrs["id"]
