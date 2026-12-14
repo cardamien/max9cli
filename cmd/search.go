@@ -28,16 +28,7 @@ var searchCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if emptySearch(resp, "No results found.") {
-			return nil
-		}
-		switch outputMode() {
-		case "json":
-			fmt.Println(format.FormatJSON(resp))
-		default:
-			fmt.Print(format.FormatSearchResponse(*resp))
-		}
-		return nil
+		return printSearch(resp, "No results found.")
 	},
 }
 
@@ -45,17 +36,21 @@ func init() {
 	rootCmd.AddCommand(searchCmd)
 }
 
-// emptySearch reports a search without results and returns true for one: the note on stderr and, with
-// --json, the usual object with an empty list on stdout. Nothing was printed on stdout before, so a JSON
-// caller had nothing to parse after a successful search.
-func emptySearch(resp *internal.SearchResponse, note string) bool {
-	if len(resp.Results) > 0 {
-		return false
-	}
-	fmt.Fprintln(os.Stderr, note)
-	if outputMode() == "json" {
+// printSearch prints the results of every search command (F-30). Without results it prints note on stderr
+// and, with --json, the usual object with an empty list on stdout. Nothing was printed on stdout before, so
+// a JSON caller had nothing to parse after a successful search.
+func printSearch(resp *internal.SearchResponse, note string) error {
+	if len(resp.Results) == 0 {
+		fmt.Fprintln(os.Stderr, note)
+		if outputMode() != "json" {
+			return nil
+		}
 		resp.Results = []internal.SearchResult{}
-		fmt.Println(format.FormatJSON(resp))
 	}
-	return true
+	if outputMode() == "json" {
+		fmt.Println(format.FormatJSON(resp))
+	} else {
+		fmt.Print(format.FormatSearchResponse(*resp))
+	}
+	return nil
 }

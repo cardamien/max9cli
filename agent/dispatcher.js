@@ -1,8 +1,8 @@
 
 autowatch = 1; // 1
-const AGENT_VERSION = "0.12.2";
+const AGENT_VERSION = "0.12.3";
 // Fingerprint of this file, written by embed_dispatcher.py (sha256 of the file with this value blank, 12 hex).
-const AGENT_CODE_HASH = "1a483849af9e";
+const AGENT_CODE_HASH = "c0cf5e4cca12";
 inlets = 1; // Receive network messages here
 outlets = 2; // For status, responses
 
@@ -1479,15 +1479,40 @@ const RECT_SAFE_ACTIONS = new Set(["add_object", "connect_objects", "disconnect_
 function batch_rects() {
     if (!in_batch) return null;
     if (!batch_rect_cache || batch_rect_cache.patcher !== current_patcher) {
-        const list = [];
+        batch_rect_cache = {patcher: current_patcher, list: [], rows: new Map(), tall: []};
         let it = current_patcher.firstobject;
         while (it) {
-            if (it.rect) list.push({obj: it, r: it.rect.slice()});
+            if (it.rect) cache_rect(batch_rect_cache, it, it.rect.slice());
             it = it.nextobject;
         }
-        batch_rect_cache = {patcher: current_patcher, list: list};
     }
-    return batch_rect_cache.list;
+    return batch_rect_cache;
+}
+
+// The cache also files each rect under every RECT_BAND-high band of y it spans, so the overlap search reads the
+// bands of one row instead of every rect in the patch (F-29: 1000 adds visited 500499 rects). A rect spanning
+// more than 64 bands, or with a non-finite edge, goes in tall, which every search reads.
+const RECT_BAND = 50;
+function cache_rect(c, obj, r) {
+    const e = {obj: obj, r: r};
+    c.list.push(e);
+    const lo = Math.floor(Math.min(r[1], r[3]) / RECT_BAND), hi = Math.floor(Math.max(r[1], r[3]) / RECT_BAND);
+    if (!(hi - lo <= 64)) { c.tall.push(e); return; }
+    for (let b = lo; b <= hi; b++) {
+        const row = c.rows.get(b);
+        if (row) row.push(e); else c.rows.set(b, [e]);
+    }
+}
+
+// Rects other than obj's that may overlap the band y..y+h. A rect in two bands comes back twice; first_free_x
+// gives the same x with or without the copy.
+function row_rects(c, obj, y, h) {
+    const out = [];
+    const lo = Math.floor(y / RECT_BAND), hi = Math.floor((y + h) / RECT_BAND);
+    const groups = hi - lo <= 64 ? [c.tall] : [c.list];
+    if (groups[0] === c.tall) for (let b = lo; b <= hi; b++) if (c.rows.has(b)) groups.push(c.rows.get(b));
+    for (const g of groups) for (const e of g) if (e.obj !== obj) out.push(e.r);
+    return out;
 }
 
 function batch_operations(request_id, operations, stop_on_error) {
@@ -2018,7 +2043,7 @@ function add_object(x, y, type, args, var_name, request_id) {
     autofit_object(new_obj, type, args);
     if (in_batch && batch_rect_cache && batch_rect_cache.patcher === current_patcher) {
         const l = batch_rect_cache.list;
-        if (!l.length || l[l.length - 1].obj !== new_obj) l.push({obj: new_obj, r: new_obj.rect.slice()});
+        if (!l.length || l[l.length - 1].obj !== new_obj) cache_rect(batch_rect_cache, new_obj, new_obj.rect.slice());
     }
 
     // Read actual bounding rect after creation + autofit
@@ -2234,9 +2259,9 @@ function autofit_object(obj, type, args) {
     const MIN_GAP = 15;
     const my_y = rect[1];
     const cached = batch_rects();
-    const others = [];
+    let others = [];
     if (cached) {
-        for (const e of cached) if (e.obj !== obj) others.push(e.r);
+        others = row_rects(cached, obj, my_y, h);
     } else {
         for (let it = current_patcher.firstobject; it; it = it.nextobject) {
             if (it !== obj && it.rect) others.push(it.rect);
@@ -2245,7 +2270,7 @@ function autofit_object(obj, type, args) {
     const x = first_free_x(rect[0], my_y, w, h, others, MIN_GAP);
     const cur = [x, my_y, x + w, my_y + h];
     obj.rect = cur;
-    if (cached) cached.push({obj: obj, r: cur.slice()});
+    if (cached) cache_rect(cached, obj, cur.slice());
 }
 
 // Smallest x >= x0 where a w x h box at row y clears every rect by gap. One sweep over the rects of that row in

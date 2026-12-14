@@ -103,16 +103,7 @@ var helpSearchCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if emptySearch(resp, "No results found.") {
-			return nil
-		}
-		switch outputMode() {
-		case "json":
-			fmt.Println(format.FormatJSON(resp))
-		default:
-			fmt.Print(format.FormatSearchResponse(*resp))
-		}
-		return nil
+		return printSearch(resp, "No results found.")
 	},
 }
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.12.3] - 2026-12-14
+
+Faster box placement in large batches; agent 0.12.3, max9cli.server 0.3.3 (unchanged). Output and box positions are unchanged. Tested on Max 9.2.1. Relaunch Max after installing (the agent changed), then run `sp` again in every session.
+
+### Performance
+
+Measured on an Apple silicon Mac in the Node test harness: one batch of `print` adds, time spent placing boxes, median of 7 runs. The real Max host spends more per box, so its share of a live batch is smaller. Every box lands where 0.12.2 put it, checked on these cases and on 1,200 random patches.
+
+| Case | 0.12.2 | 0.12.3 |
+|---|---|---|
+| Placing 1,000 boxes, one per row (agent) | 11.4 ms | 1.7 ms |
+| Placing 3,000 boxes, one per row (agent) | 41.2 ms | 4.6 ms |
+| Placing 1,000 boxes over 10 rows (agent) | 13.6 ms | 4.7 ms |
+| Placing 3,000 boxes over 10 rows (agent) | 50.9 ms | 26.6 ms |
+
 ## [0.12.2] - 2026-12-14
 
 Agent fixes for cords from a box to itself; agent 0.12.2, max9cli.server 0.3.3 (unchanged). Each fix has a test that fails on 0.12.1, named in brackets. Tested on Max 9.2.1. Relaunch Max after installing (the agent changed), then run `sp` again in every session.
