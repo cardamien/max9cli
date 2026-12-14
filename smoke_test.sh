@@ -29,14 +29,6 @@ PROBE=smoke_probe
 TOTAL=0; PASS=0; FAIL=0; CONSOLE_ERRORS=0
 FAILURES=""
 
-UNREACHABLE=0; UNREACHABLE_LIST=""
-# An agent action that no CLI command sends and that `batch` does not run ("Unknown batch action").
-# Before 2026-11-10 `batch` hid that error and these checks passed without testing anything.
-unreachable() {
-  UNREACHABLE=$((UNREACHABLE+1)); UNREACHABLE_LIST="${UNREACHABLE_LIST} $2"
-  printf "  - %-40s not reachable from the CLI (agent action %s)\n" "$1" "$2"
-}
-
 mark() {
   OFFSET=$($M console mark 2>&1)
 }
@@ -297,7 +289,7 @@ check "lapi navigate" $M lapi navigate "path live_set"
 check "lapi-props" $M lapi-props "path live_set"
 check "lapi set tempo" $M lapi set "path live_set" tempo 120
 check "lapi call stop" $M lapi call "path live_set" stop_playing
-unreachable "lapi_set_mode (batch)" lapi_set_mode
+check "raw lapi_set_mode" $M raw lapi_set_mode '{"path":"live_set","mode":0}'
 else echo "  - skipped"; fi
 
 # ============================================
@@ -423,9 +415,9 @@ echo "--- 19. LISTENERS ---"
 LID=$($M listen t_num --json 2>&1 | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('result',{}).get('listener_id',''))" 2>/dev/null)
 if [ -n "$LID" ]; then
   check "listen (create)" echo "ok ($LID)"
-  unreachable "listener_getvalue" listener_getvalue
-  unreachable "listener_setvalue" listener_setvalue
-  unreachable "listener_setvalue_silent" listener_setvalue_silent
+  check "raw listener_getvalue" $M raw listener_getvalue "{\"listener_id\":\"$LID\"}"
+  check "raw listener_setvalue" $M raw listener_setvalue "{\"listener_id\":\"$LID\",\"value\":5}"
+  check "raw listener_setvalue_silent" $M raw listener_setvalue_silent "{\"listener_id\":\"$LID\",\"value\":6}"
   check "unlisten" $M unlisten "$LID"
 else
   echo "  ! listen returned no listener_id"
@@ -446,8 +438,13 @@ echo "--- 20. PARAM INFO ---"
 # ============================================
 check "param-names" $M param-names
 check "param-detail" $M param-detail "live.dial"
-unreachable "param_listener_create" param_listener_create
-unreachable "param_listener_destroy" param_listener_destroy
+PLID=$($M raw param_listener_create '{"param_name":"live.dial"}' --json 2>&1 | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('result',{}).get('listener_id',''))" 2>/dev/null)
+if [ -n "$PLID" ]; then
+  check "raw param_listener_create" echo "ok ($PLID)"
+  check "raw param_listener_destroy" $M raw param_listener_destroy "{\"listener_id\":\"$PLID\"}"
+else
+  echo "  ! raw param_listener_create returned no listener_id"
+fi
 
 # ============================================
 echo ""
@@ -474,8 +471,8 @@ if [ -n "$MATID" ]; then
   check "jmat-create float" echo "ok ($MATID)"
   check "jmat-call setall" $M jmat-call "$MATID" setall '[0.5]'
   check "jmat-call clear" $M jmat-call "$MATID" clear
-  unreachable "jmat_setcell" jitter_matrix_setcell
-  unreachable "jmat_getcell" jitter_matrix_getcell
+  check "raw jitter_matrix_setcell" $M raw jitter_matrix_setcell "{\"matrix_id\":\"$MATID\",\"coords\":[3],\"values\":[0.25]}"
+  check "raw jitter_matrix_getcell" $M raw jitter_matrix_getcell "{\"matrix_id\":\"$MATID\",\"coords\":[3]}"
   check "jmat-destroy" $M jmat-destroy "$MATID"
 fi
 
@@ -483,9 +480,14 @@ fi
 echo ""
 echo "--- 23. IMAGE ---"
 # ============================================
-unreachable "image_create" image_create
-unreachable "image_get_property" image_get_property
-unreachable "image_destroy" image_destroy
+IMGID=$($M raw image_create '{"filename":"colorbars.png"}' --json 2>&1 | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('result',{}).get('image_id',''))" 2>/dev/null)
+if [ -n "$IMGID" ]; then
+  check "raw image_create" echo "ok ($IMGID)"
+  check "raw image_get_property" $M raw image_get_property "{\"image_id\":\"$IMGID\",\"property\":\"size\"}"
+  check "raw image_destroy" $M raw image_destroy "{\"image_id\":\"$IMGID\"}"
+else
+  echo "  ! raw image_create returned no image_id"
+fi
 
 # ============================================
 echo ""
@@ -550,8 +552,7 @@ echo ""
 echo "========================================"
 echo "RESULTS"
 echo "========================================"
-echo "Total: $TOTAL  Pass: $PASS  Fail: $FAIL  Console Errors: $CONSOLE_ERRORS  Not reachable from the CLI: $UNREACHABLE"
-[ "$UNREACHABLE" -gt 0 ] && echo "Agent actions with no CLI command:$UNREACHABLE_LIST"
+echo "Total: $TOTAL  Pass: $PASS  Fail: $FAIL  Console Errors: $CONSOLE_ERRORS"
 if [ -n "$FAILURES" ]; then
   echo ""
   echo "FAILURES:"

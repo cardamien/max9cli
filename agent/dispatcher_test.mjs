@@ -908,3 +908,528 @@ test("batch placement: boxes requested at one position spread along the row", ()
     for (let i = 0; i < 6; i++) ops.push({ action: "add_object", params: { obj_type: "print", position: [0, 0], varname: "c" + i } });
     assert.equal(JSON.stringify(batch_positions(h, ops)), "[[0,0],[59,0],[118,0],[177,0],[236,0],[295,0]]");
 });
+
+// staff-audit of the agent (REFACTOR_PLAN-tools-max9cli-agent.md), Phase 1. A test tagged "PINS F-n" asserts
+// what the dispatcher does today, which finding F-n of that plan calls wrong: the fix for F-n changes that
+// assertion, and only that one.
+
+// P1.1: encapsulate, for P2.1 (F-1, F-2, F-4).
+function box(h, x, y, varname, type, ...args) {
+    const b = h.userPatcher.newdefault(x, y, type, ...args);
+    b.varname = varname;
+    return b;
+}
+
+function enc(h, varnames, name) {
+    const [r] = h.send({
+        id: "en-" + name, session_id: "s1", action: "encapsulate",
+        params: { varnames, subpatcher_name: name, subpatcher_varname: name },
+    });
+    return r;
+}
+
+test("encapsulate keeps a decimal argument as written", () => {
+    const h = createHarness();
+    target(h);
+    box(h, 10, 10, "m", "*", "0.5");
+    assert.equal(enc(h, ["m"], "grp").results.success, true);
+    assert.equal(h.userPatcher.getnamed("grp").subpatcher().getnamed("_enc_m").boxtext, "* 0.5");
+});
+
+test("encapsulate keeps whole-number arguments of / and pack as written (F-1)", () => {
+    const h = createHarness();
+    target(h);
+    box(h, 10, 10, "d", "/", "2");
+    box(h, 10, 60, "pk", "pack", "0", "0");
+    assert.equal(enc(h, ["d", "pk"], "grp").results.success, true);
+    const inner = h.userPatcher.getnamed("grp").subpatcher();
+    assert.equal(inner.getnamed("_enc_d").boxtext, "/ 2");
+    assert.equal(inner.getnamed("_enc_pk").boxtext, "pack 0 0");
+});
+
+test("encapsulate refuses a subpatcher name already in use and changes nothing (F-2)", () => {
+    const h = createHarness();
+    target(h);
+    box(h, 10, 10, "a", "print", "A");
+    const b = box(h, 300, 10, "b", "print", "B");
+    assert.equal(enc(h, ["a"], "subpatch").results.success, true);
+    const r = enc(h, ["b"], "subpatch");
+    assert.equal(r.success, false);
+    assert.match(r.errors[0], /already named subpatch/);
+    assert.equal(h.userPatcher._boxes.filter((x) => x.varname === "subpatch").length, 1);
+    assert.equal(h.userPatcher.getnamed("b"), b);
+    assert.equal(h.userPatcher.getnamed("subpatch").subpatcher().getnamed("_enc_b"), null);
+});
+
+test("encapsulate refuses boxes that keep state outside their text and changes nothing (F-4)", () => {
+    const h = createHarness();
+    target(h);
+    const plain = box(h, 10, 60, "plain", "print", "x");
+    const cases = [["g", "gen~"], ["cb", "v8.codebox"], ["c", "coll", "data", "@embed", "1"], ["dl", "live.dial"]];
+    for (const [vn, ...text] of cases) {
+        const b = box(h, 10, 10, vn, ...text);
+        const r = enc(h, ["plain", vn], "grp");
+        assert.equal(r.success, false, vn);
+        assert.match(r.errors[0], new RegExp(vn + " \\(" + text[0].replace(".", "\\.") + "\\) keeps"));
+        assert.equal(h.userPatcher.getnamed(vn), b);
+        assert.equal(h.userPatcher.getnamed("grp"), null, "no wrapper was made");
+    }
+    assert.equal(h.userPatcher.getnamed("plain"), plain);
+    // A coll without @embed holds its data in a file: it is still encapsulated.
+    box(h, 10, 200, "c2", "coll", "data");
+    assert.equal(enc(h, ["c2"], "grp").results.success, true);
+});
+
+// P1.2: io, clp and cn, for P2.2 (F-3), P2.5 (F-9) and P2.7 (F-13).
+function ask(h, action, params, session = "s1") {
+    const [r] = h.send({ id: action, session_id: session, action, params });
+    return r;
+}
+
+test("io lists the cords on each inlet and outlet", () => {
+    const h = createHarness();
+    target(h);
+    const a = box(h, 10, 10, "a", "button");
+    const p = box(h, 10, 60, "p", "+", "1");
+    h.userPatcher.connect(a, 0, p, 1);
+    const r = ask(h, "get_object_io_info", { varname: "p" }).results;
+    assert.deepEqual(r.inlet_connections, { 1: 1 });
+    assert.deepEqual(r.outlet_connections, {});
+    assert.equal(ask(h, "get_object_io_info", { varname: "nope" }).success, false);
+});
+
+test("io reports the box's port counts, with or without cords (F-3)", () => {
+    const h = createHarness();
+    target(h);
+    const p = box(h, 10, 10, "p", "unpack", "0", "0", "0");
+    p._attrs.numinlets = 1;
+    p._attrs.numoutlets = 3;
+    const r = ask(h, "get_object_io_info", { varname: "p" }).results;
+    assert.equal(r.num_inlets, 1);
+    assert.equal(r.num_outlets, 3);
+    // Without the attribute, the count of corded ports (at least 1) stays the fallback.
+    delete p._attrs.numoutlets;
+    assert.equal(ask(h, "get_object_io_info", { varname: "p" }).results.num_outlets, 1);
+});
+
+test("cn lists a box's cords", () => {
+    const h = createHarness();
+    target(h);
+    const a = box(h, 10, 10, "a", "button");
+    const p = box(h, 10, 60, "p", "print");
+    h.userPatcher.connect(a, 0, p, 0);
+    const r = ask(h, "get_object_connections", { varname: "a" });
+    assert.equal(r.results.error, undefined);
+    assert.equal(JSON.stringify(r.results).includes('"p"'), true);
+});
+
+test("cn on a missing box replies success false, as io does (F-13)", () => {
+    const h = createHarness();
+    target(h);
+    const r = ask(h, "get_object_connections", { varname: "nope" });
+    const io = ask(h, "get_object_io_info", { varname: "nope" });
+    assert.equal(r.success, false);
+    assert.deepEqual(Object.keys(r).sort(), Object.keys(io).sort());
+    assert.match(JSON.stringify(r), /Object not found: nope/);
+});
+
+function closable(h, name, filepath) {
+    const p = new FakePatcher(name, filepath);
+    p.closed = false;
+    p.wclose = () => { p.closed = true; };
+    h.openPatchers.push(p);
+    return p;
+}
+
+test("clp closes a clean patcher by name and sp refuses a window without a name", () => {
+    const h = createHarness();
+    const other = closable(h, "Other", "/tmp/Other.maxpat");
+    const r = ask(h, "close_patcher", { patcher_name: "Other" });
+    assert.equal(r.results.success, true);
+    assert.equal(other.closed, true);
+    closable(h, "", "");
+    const sp = ask(h, "switch_to_patcher", { patcher_name: "(unnamed)" });
+    assert.match(JSON.stringify(sp), /REFUSED/);
+});
+
+test("clp refuses the placeholder names lp prints for a window without a name or file (F-9)", () => {
+    const h = createHarness();
+    const anon = closable(h, "", "");
+    const r = ask(h, "close_patcher", { patcher_name: "(unnamed)" });
+    assert.equal(r.results.success, false);
+    assert.match(r.results.error, /REFUSED: '\(unnamed\)' is lp's placeholder/);
+    assert.equal(anon.closed, false);
+    const untitled = closable(h, "Untitled", "");
+    assert.equal(ask(h, "close_patcher", { patcher_name: "(unsaved)" }).results.success, false);
+    assert.equal(untitled.closed, false);
+    // By its own name the unsaved patcher still closes.
+    assert.equal(ask(h, "close_patcher", { patcher_name: "Untitled" }).results.success, true);
+    assert.equal(untitled.closed, true);
+});
+
+// P1.3: sessions and layout state, for P2.3 (F-5, F-6), P2.4 (F-7, F-8, F-16) and P2.11 (F-18).
+function other_patcher(h) {
+    const p = new FakePatcher("Other", "/tmp/Other.maxpat");
+    h.openPatchers.push(p);
+    return p;
+}
+
+function add(h, session, varname, position) {
+    return ask(h, "add_object", { obj_type: "print", position, varname }, session);
+}
+
+test("a session keeps its preflight while it stays on its patcher", () => {
+    const h = createHarness();
+    target(h, "B");
+    ask(h, "get_avoid_rect_position", {}, "B");
+    assert.equal(add(h, "B", "b1", [10, 10]).results.success, true);
+    assert.equal(add(h, "B", "b2", [10, 60]).results.success, true);
+});
+
+test("another session leaving a shared patcher keeps this session's preflight (F-5)", () => {
+    const h = createHarness();
+    other_patcher(h);
+    target(h, "A");
+    target(h, "B");
+    ask(h, "get_avoid_rect_position", {}, "B");
+    const sw = ask(h, "switch_to_patcher", { patcher_name: "Other" }, "A");
+    assert.equal(sw.results.success, true);
+    assert.equal(add(h, "B", "b1", [10, 10]).results.success, true);
+    // A's own pos on the patcher it moved to is still required.
+    assert.match(JSON.stringify(add(h, "A", "a1", [10, 10])), /PREFLIGHT REQUIRED/);
+});
+
+test("two subpatchers with one name keep their own preflight and auto position (F-6)", () => {
+    const h = createHarness();
+    target(h, "A");
+    target(h, "B");
+    ask(h, "get_avoid_rect_position", {}, "A");
+    ask(h, "create_subpatcher", { position: [20, 20], name: "subpatch", varname: "s1" }, "A");
+    ask(h, "create_subpatcher", { position: [200, 20], name: "subpatch", varname: "s2" }, "A");
+    ask(h, "enter_subpatcher", { varname: "s1" }, "A");
+    ask(h, "get_avoid_rect_position", {}, "A");
+    assert.equal(add(h, "A", "deep", [10, 600]).results.success, true);
+    // B enters the other, empty subpatcher: it needs its own pos, and its first auto-placed box starts at the top.
+    ask(h, "enter_subpatcher", { varname: "s2" }, "B");
+    assert.match(JSON.stringify(add(h, "B", "first", [10, -1])), /PREFLIGHT REQUIRED/);
+    ask(h, "get_avoid_rect_position", {}, "B");
+    const r = add(h, "B", "first", [10, -1]);
+    assert.equal(r.results.success, true);
+    assert.ok(r.results.rect[1] < 600, "first box in the empty s2 at y " + r.results.rect[1]);
+});
+
+test("a closed target is reported to a locked session", () => {
+    const h = createHarness();
+    const other = other_patcher(h);
+    ask(h, "switch_to_patcher", { patcher_name: "Other" }, "B");
+    h.openPatchers.splice(h.openPatchers.indexOf(other), 1);  // closed by hand
+    assert.match(JSON.stringify(ask(h, "get_patcher_context", {}, "B")), /TARGET CLOSED/);
+});
+
+test("an unlocked session is told that its target was closed (F-8)", () => {
+    const h = createHarness();
+    const other = other_patcher(h);
+    ask(h, "switch_to_patcher", { patcher_name: "Other" }, "A");
+    ask(h, "agent_unlock", {}, "A");
+    h.openPatchers.splice(h.openPatchers.indexOf(other), 1);
+    const r = ask(h, "get_patcher_context", {}, "A");
+    assert.match(JSON.stringify(r), /TARGET CLOSED/);
+    assert.equal(vm.runInContext('sessions["A"].patcher === root_patcher', h.ctx), true);
+    // Still unlocked: it may now work on the agent's own patcher.
+    assert.doesNotMatch(JSON.stringify(ask(h, "get_patcher_context", {}, "A")), /TARGET CLOSED|NO TARGET/);
+});
+
+test("session_destroy drops the destroyed session's unlock (F-7)", () => {
+    const h = createHarness();
+    ask(h, "agent_unlock", {}, "A");
+    ask(h, "session_destroy", { session_id: "A" }, "admin");
+    assert.equal(vm.runInContext('unlocked_sessions["A"]', h.ctx), undefined);
+    assert.match(JSON.stringify(ask(h, "get_patcher_context", {}, "A")), /NO TARGET/);
+});
+
+test("a session inside a subpatcher another session removed is told its target is gone (F-16)", () => {
+    const h = createHarness();
+    target(h, "A");
+    target(h, "B");
+    ask(h, "get_avoid_rect_position", {}, "B");
+    ask(h, "create_subpatcher", { position: [20, 20], name: "inner", varname: "sub" }, "B");
+    assert.equal(ask(h, "enter_subpatcher", { varname: "sub" }, "A").success, true);
+    ask(h, "remove_object", { varname: "sub" }, "B");
+    assert.equal(h.userPatcher.getnamed("sub"), null);
+    assert.match(JSON.stringify(add(h, "A", "orphan", [10, 10])), /TARGET CLOSED: patcher 'sub'/);
+    assert.equal(vm.runInContext('sessions["A"].patcher === root_patcher', h.ctx), true);
+    // B, on the top patcher, goes on working.
+    assert.equal(add(h, "B", "b1", [10, 300]).results.success, true);
+});
+
+test("a session in a subpatcher, and back out of it, keeps its target", () => {
+    const h = createHarness();
+    target(h);
+    ask(h, "get_avoid_rect_position", {});
+    ask(h, "create_subpatcher", { position: [20, 20], name: "inner", varname: "sub" });
+    ask(h, "enter_subpatcher", { varname: "sub" });
+    ask(h, "get_avoid_rect_position", {});
+    assert.equal(add(h, "s1", "in1", [10, 10]).results.success, true);
+    ask(h, "exit_subpatcher", {});
+    ask(h, "get_avoid_rect_position", {});
+    assert.equal(add(h, "s1", "out1", [10, 300]).results.success, true);
+});
+
+test("a session id naming an inherited object member is an ordinary session (F-18)", () => {
+    const h = createHarness();
+    for (const sid of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+        target(h, sid);
+        const r = ask(h, "get_patcher_context", {}, sid);
+        assert.doesNotMatch(JSON.stringify(r), /SESSION EXPIRED|error/i, sid);
+    }
+});
+
+// P1.4: signal safety (chk), for P2.6 (F-10, F-11, F-12).
+function chk(build) {
+    const h = createHarness();
+    msp_maxclass(h);
+    target(h);
+    const make = (vn, type, ...args) => {
+        const b = h.userPatcher.newdefault(10, 10, type, ...args);
+        if (vn) b.varname = vn;
+        return b;
+    };
+    build(make, (a, b) => h.userPatcher.connect(a, 0, b, 0));
+    return { h, r: ask(h, "check_signal_safety", {}).results };
+}
+
+const warning_types = (r) => r.warnings.map((w) => w.type);
+
+test("chk passes an oscillator through a gain and a limiter to dac~", () => {
+    const { r } = chk((make, cord) => {
+        const o = make("o", "cycle~", "440"), g = make("g", "*~", "0.2"), c = make("c", "clip~", "-1", "1"), d = make("d", "dac~");
+        cord(o, g); cord(g, c); cord(c, d);
+    });
+    assert.equal(r.safe, true);
+    assert.deepEqual(r.warnings, []);
+    assert.equal(r.signal_connections_count, 3);
+});
+
+test("chk names no box: unnamed boxes are labelled in the report only (F-10)", () => {
+    const { h, r } = chk((make, cord) => {
+        const a = make("", "cycle~", "440"), b = make("", "*~", "2"), c = make("", "*~", "3");
+        cord(a, b); cord(a, c);
+    });
+    assert.equal(r.signal_objects_count, 3);
+    assert.equal(r.signal_connections_count, 2);
+    assert.deepEqual(h.userPatcher._boxes.map((b) => b.varname), ["", "", ""]);
+    // Both gains are checked though neither has a name; two boxes at one spot get distinct labels.
+    assert.deepEqual(r.warnings.map((w) => w.object).sort(), ["(times~ at 10,10)", "(times~ at 10,10)#2"]);
+});
+
+test("chk passes a delay loop with a gain below 1 and flags unity feedback (F-11)", () => {
+    const withGain = chk((make, cord) => {
+        const ti = make("ti", "tapin~", "1000"), to = make("to", "tapout~", "250"), fb = make("fb", "*~", "0.5");
+        cord(ti, to); cord(to, fb); cord(fb, ti);
+    }).r;
+    assert.deepEqual(warning_types(withGain), []);
+    const unity = chk((make, cord) => {
+        const ti = make("ti", "tapin~", "1000"), to = make("to", "tapout~", "250");
+        cord(ti, to); cord(to, ti);
+    }).r;
+    assert.deepEqual(warning_types(unity), ["FEEDBACK_LOOP"]);
+    // A loop without tapin~ warns whatever its gain.
+    const noDelay = chk((make, cord) => {
+        const a = make("a", "*~", "0.5"), b = make("b", "lores~", "500");
+        cord(a, b); cord(b, a);
+    }).r;
+    assert.deepEqual(warning_types(noDelay), ["FEEDBACK_LOOP"]);
+});
+
+test("chk reads comb~ feedback from the fifth argument (F-12)", () => {
+    // comb~ arguments: max delay, delay, gain, feedforward, feedback.
+    const runaway = chk((make) => { make("cb", "comb~", "100", "10", "0.5", "0.5", "1.5"); }).r;
+    assert.deepEqual(warning_types(runaway), ["UNSAFE_FEEDBACK"]);
+    assert.equal(runaway.warnings[0].value, 1.5);
+    const unityGain = chk((make) => { make("cb", "comb~", "100", "10", "1", "0", "0.3"); }).r;
+    assert.deepEqual(warning_types(unityGain), []);
+});
+
+// P1.7: the add_object copy of the signal-safety analysis, for P4.1 (F-20). add_object runs it on every 10th
+// signal box added outside a batch and folds its warnings into the reply as text.
+function chk_add(build) {
+    const h = createHarness();
+    msp_maxclass(h);
+    target(h);
+    const make = (vn, type, ...args) => {
+        const b = h.userPatcher.newdefault(10, 10, type, ...args);
+        if (vn) b.varname = vn;
+        return b;
+    };
+    build(make, (a, b) => h.userPatcher.connect(a, 0, b, 0));
+    ask(h, "get_avoid_rect_position", {});
+    const replies = [];
+    for (let i = 0; i < 10; i++) {
+        replies.push(ask(h, "add_object", { obj_type: "sig~", args: [0], position: [300, 10 + 30 * i], varname: "fill" + i }).results);
+    }
+    return { h, replies, w: replies[9].signal_warnings || [] };
+}
+
+const add_types = (w) => w.map((m) => m.match(/^\[(\w+)\]/)[1]);
+
+test("add_object runs the signal check on the 10th signal box and reports its warnings as text", () => {
+    const { replies, w } = chk_add((make, cord) => {
+        const o = make("o", "cycle~", "440"), g = make("g", "*~", "2"), d = make("d", "dac~");
+        cord(o, g); cord(g, d);
+    });
+    assert.deepEqual(replies.slice(0, 9).map((r) => r.signal_warnings), Array(9).fill(undefined));
+    assert.equal(replies[9].success, true);
+    assert.deepEqual(w, [
+        "[NO_LIMITER] No limiter detected before dac~. Consider adding clip~, tanh~, or similar to prevent clipping.",
+        "[HIGH_GAIN] *~ with gain > 1.0 may cause clipping (object: g) value: 2",
+    ]);
+});
+
+test("add_object's signal check flags unity delay feedback and passes a damped loop, as chk does", () => {
+    const unity = chk_add((make, cord) => {
+        const ti = make("ti", "tapin~", "1000"), to = make("to", "tapout~", "250");
+        cord(ti, to); cord(to, ti);
+    }).w;
+    assert.deepEqual(unity, ["[FEEDBACK_LOOP] Potentially dangerous feedback loop detected"]);
+    const damped = chk_add((make, cord) => {
+        const ti = make("ti", "tapin~", "1000"), to = make("to", "tapout~", "250"), fb = make("fb", "*~", "0.5");
+        cord(ti, to); cord(to, fb); cord(fb, ti);
+    }).w;
+    assert.deepEqual(damped, []);
+});
+
+test("limi~ before dac~ counts as a limiter for chk and add_object alike (F-20)", () => {
+    const build = (make, cord) => {
+        const o = make("o", "cycle~", "440"), l = make("l", "limi~"), d = make("d", "dac~");
+        cord(o, l); cord(l, d);
+    };
+    assert.deepEqual(warning_types(chk(build).r), []);
+    assert.deepEqual(chk_add(build).w, []);
+});
+
+test("a dac~ with no cord into it warns neither in chk nor in add_object (F-20)", () => {
+    const build = (make) => { make("o", "cycle~", "440"); make("d", "dac~"); };
+    assert.deepEqual(warning_types(chk(build).r), []);
+    assert.deepEqual(chk_add(build).w, []);
+});
+
+test("a signal box corded to itself is a feedback loop for chk and add_object (F-20)", () => {
+    // Max lists a cord from a box to itself under the box's inputs only (out_cords reads both).
+    const build = (make, cord) => {
+        const f = make("f", "lores~", "500");
+        cord(f, f);
+    };
+    const r = chk(build).r;
+    assert.deepEqual(warning_types(r), ["FEEDBACK_LOOP"]);
+    assert.deepEqual(r.warnings[0].objects, ["f"]);
+    assert.equal(r.signal_connections_count, 1);
+    assert.deepEqual(add_types(chk_add(build).w), ["FEEDBACK_LOOP"]);
+});
+
+// P1.5: listeners, buffer, task and folder handles, for P2.8 (F-14) and P2.10 (F-17, F-19). The harness has
+// none of these Max classes: each test installs a fake that records what the agent calls.
+function fake_listeners(h) {
+    const made = [];
+    h.ctx.MaxobjListener = class {
+        constructor(obj, a, b) {
+            this.obj = obj;
+            this.callback = typeof a === "function" ? a : b;
+            this.attr = typeof a === "function" ? null : a;
+            made.push(this);
+        }
+        getvalue() { return 42; }
+    };
+    return made;
+}
+
+test("listen returns an id, and the value can be read through it", () => {
+    const h = createHarness();
+    fake_listeners(h);
+    target(h);
+    box(h, 10, 10, "t", "toggle");
+    const c = ask(h, "listener_create", { varname: "t" }).results;
+    assert.equal(c.listener_id, "listener_1");
+    assert.equal(ask(h, "listener_getvalue", { listener_id: "listener_1" }).results.value, 42);
+});
+
+test("a listener change sends no reply under an id no client waits for (F-14)", () => {
+    const h = createHarness();
+    const made = fake_listeners(h);
+    h.ctx.ParameterListener = class {
+        constructor(name, cb) { this.callback = cb; made.push(this); }
+        getvalue() { return 7; }
+    };
+    target(h);
+    box(h, 10, 10, "t", "toggle");
+    ask(h, "listener_create", { varname: "t" });
+    ask(h, "param_listener_create", { param_name: "Gain" });
+    const before = h.emitted.length;
+    for (const l of made) l.callback({ value: 1 });
+    assert.equal(h.emitted.length, before);
+    assert.equal(ask(h, "listener_getvalue", { listener_id: "listener_1" }).results.value, 42);
+    assert.equal(ask(h, "param_listener_getvalue", { listener_id: "paraml_1" }).results.value, 7);
+    ask(h, "listener_destroy", { listener_id: "listener_1" });
+    assert.equal(ask(h, "listener_getvalue", { listener_id: "listener_1" }).success, false);
+});
+
+test("buf-create creates the buffer~, then sizes it in samples (F-17)", () => {
+    const h = createHarness();
+    const calls = [];
+    h.ctx.Buffer = class {
+        constructor(name) { calls.push(["new", name]); }
+        send(...a) { calls.push(["send", ...a]); }
+        create(...a) { calls.push(["create", ...a]); }
+    };
+    const r = ask(h, "buffer_create", { name: "nobuf", duration: 1000, channels: 1 }).results;
+    assert.deepEqual(r, { name: "nobuf", created: true });
+    assert.deepEqual(calls, [["new", "nobuf"], ["create", "nobuf"], ["send", "sizeinsamps", 1000, 1]]);
+});
+
+function fake_tasks(h) {
+    const made = [];
+    h.ctx.Task = class {
+        constructor(fn) { this.fn = fn; this.interval = 0; this.repeats = []; made.push(this); }
+        get iterations() { return 0; }
+        set iterations(v) { throw new Error("iterations is read-only"); }
+        repeat(n) { this.repeats.push(n); }
+    };
+    return made;
+}
+
+test("task-repeat passes the repeat count to repeat()", () => {
+    const h = createHarness();
+    const made = fake_tasks(h);
+    const id = ask(h, "task_create", { fn_body: "return 1;", interval: 50 }).results.task_id;
+    ask(h, "task_repeat", { task_id: id, repeat_count: 3 });
+    assert.deepEqual(made[0].repeats, [3]);
+});
+
+test("task_create refuses a repeat count it cannot set (F-19); folder_open of a missing path still opens", () => {
+    const h = createHarness();
+    const made = fake_tasks(h);
+    const r = ask(h, "task_create", { fn_body: "return 1;", interval: 50, repeat_count: 3 });
+    assert.equal(r.success, false);
+    assert.match(r.errors[0], /task_repeat/);
+    assert.equal(made.length, 0, "no task was made");
+    assert.deepEqual(ask(h, "task_create", { fn_body: "return 1;", interval: 50 }).results, { task_id: "task_1", interval: 50 });
+    // Not fixed: Max reports a missing folder like an empty one (end true, count 0), so folder_open cannot tell.
+    h.ctx.Folder = class {
+        constructor(path) { this.pathname = path; this.count = 0; }  // what Max reports for a path that does not exist
+    };
+    const f = ask(h, "folder_open", { pathname: "/no/such/folder" });
+    assert.equal(f.results.folder_id, "folder_1");
+    assert.equal(f.results.count, 0);
+});
+
+test("a session that went into a subpatcher and up with ep keeps its target", () => {
+    const h = createHarness();
+    target(h);
+    ask(h, "get_avoid_rect_position", {});
+    ask(h, "create_subpatcher", { position: [20, 20], name: "inner", varname: "sub" });
+    ask(h, "enter_subpatcher", { varname: "sub" });
+    assert.equal(ask(h, "enter_parent_patcher", {}).success, true);
+    ask(h, "get_avoid_rect_position", {});
+    const r = add(h, "s1", "up1", [10, 300]);
+    assert.equal(r.results.success, true);
+    assert.equal(r.results.patcher, "TestPatch");
+});

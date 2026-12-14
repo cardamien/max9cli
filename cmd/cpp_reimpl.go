@@ -14,7 +14,9 @@ var getHiddenCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		resp, err := sendPatch("get_object_hidden", map[string]any{"varname": args[0]})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }
@@ -25,7 +27,9 @@ var hideCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		resp, err := sendPatch("set_object_hidden", map[string]any{"varname": args[0], "hidden": true})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		if !flagJSON && resp.Success {
 			fmt.Printf("hidden: %s\n", args[0])
 			return nil
@@ -40,7 +44,9 @@ var unhideCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		resp, err := sendPatch("set_object_hidden", map[string]any{"varname": args[0], "hidden": false})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		if !flagJSON && resp.Success {
 			fmt.Printf("visible: %s\n", args[0])
 			return nil
@@ -55,30 +61,36 @@ var redrawCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		resp, err := sendPatch("redraw_object", map[string]any{"varname": args[0]})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }
 
 var ioInfoCmd = &cobra.Command{
-	Use:     "io <varname>",
-	Short:   "Get inlet/outlet info",
-	Args:    cobra.ExactArgs(1),
+	Use:   "io <varname>",
+	Short: "Get inlet/outlet info",
+	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		resp, err := sendPatch("get_object_io_info", map[string]any{"varname": args[0]})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }
 
 var getValueCmd = &cobra.Command{
-	Use:     "val <varname>",
-	Short:   "Get current value of an object",
-	Long:    "Get current value of a UI object (number, flonum, dial, live.*, toggle, etc).\nSignal objects (e.g. peakamp~, cycle~) are not supported — read a downstream number/flonum instead.",
-	Args:    cobra.ExactArgs(1),
+	Use:   "val <varname>",
+	Short: "Get current value of an object",
+	Long:  "Get current value of a UI object (number, flonum, dial, live.*, toggle, etc).\nSignal objects (e.g. peakamp~, cycle~) are not supported — read a downstream number/flonum instead.",
+	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		resp, err := sendPatch("get_object_value", map[string]any{"varname": args[0]})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }
@@ -89,7 +101,9 @@ var assignVarnamesCmd = &cobra.Command{
 	Short:   "Auto-assign varnames to unnamed objects",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		resp, err := sendPatch("assign_varnames", nil)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }
@@ -104,7 +118,9 @@ var replaceTextCmd = &cobra.Command{
 		resp, err := sendPatch("recreate_with_args", map[string]any{
 			"var_name": args[0], "new_args": text,
 		})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }
@@ -115,7 +131,9 @@ var patchlinesCmd = &cobra.Command{
 	Short:   "List all patchline connections",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		resp, err := sendPatch("get_patchlines", nil)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }
@@ -126,7 +144,9 @@ var getBoxtextCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		resp, err := sendPatch("get_boxtext", map[string]any{"varname": args[0]})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }
@@ -141,7 +161,9 @@ var understandsCmd = &cobra.Command{
 		resp, err := sendPatch("understands", map[string]any{
 			"varname": args[0], "message": msg,
 		})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }
@@ -156,7 +178,9 @@ var sendNamedCmd = &cobra.Command{
 		resp, err := sendPatch("messnamed", map[string]any{
 			"name": args[0], "message": msg,
 		})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }

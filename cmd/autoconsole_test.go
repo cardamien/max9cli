@@ -22,7 +22,10 @@ func runConsoleCheck(t *testing.T, action string, params map[string]any, appende
 	oldPath, oldQuiet := autoConsolePath, consoleQuiet
 	autoConsolePath = func() string { return log }
 	consoleQuiet = 30 * time.Millisecond
-	defer func() { autoConsolePath, consoleQuiet = oldPath, oldQuiet; autoConsole.active, autoConsole.off = false, false }()
+	defer func() {
+		autoConsolePath, consoleQuiet = oldPath, oldQuiet
+		autoConsole.active, autoConsole.off = false, false
+	}()
 
 	autoConsole.off, flagNoConsoleCheck = false, false // apply tests leave off set
 	noteAction(action, params)

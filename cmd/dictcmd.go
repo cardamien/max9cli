@@ -21,7 +21,9 @@ var dictGetCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		resp, err := sendPatch("dict_get", map[string]any{"name": args[0], "key": args[1]})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }
@@ -35,7 +37,9 @@ var dictSetCmd = &cobra.Command{
 		resp, err := sendPatch("dict_set", map[string]any{
 			"name": args[0], "key": args[1], "value": value,
 		})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }
@@ -46,7 +50,9 @@ var dictKeysCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		resp, err := sendPatch("dict_keys", map[string]any{"name": args[0]})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }
@@ -57,7 +63,9 @@ var dictExportCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		resp, err := sendPatch("dict_export", map[string]any{"name": args[0]})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		if flagJSON || !resp.Success {
 			return printResponse(resp)
 		}
@@ -83,13 +91,17 @@ var dictImportCmd = &cobra.Command{
 			return fmt.Errorf("provide --file")
 		}
 		data, err := os.ReadFile(file)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		var parsed any
 		if err := json.Unmarshal(data, &parsed); err != nil {
 			return fmt.Errorf("invalid JSON: %w", err)
 		}
 		resp, err := sendPatch("dict_import", map[string]any{"name": args[0], "data": parsed})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }
@@ -100,7 +112,9 @@ var dictClearCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		resp, err := sendPatch("dict_clear", map[string]any{"name": args[0]})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }

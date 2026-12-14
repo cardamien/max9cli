@@ -21,7 +21,9 @@ var lapiGetCmd = &cobra.Command{
 		path := strings.Join(args[:len(args)-1], " ")
 		prop := args[len(args)-1]
 		resp, err := sendPatch("lapi_get", map[string]any{"path": path, "property": prop})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }
@@ -34,7 +36,9 @@ var lapiGetStringCmd = &cobra.Command{
 		path := strings.Join(args[:len(args)-1], " ")
 		prop := args[len(args)-1]
 		resp, err := sendPatch("lapi_getstring", map[string]any{"path": path, "property": prop})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }
@@ -48,7 +52,9 @@ var lapiSetCmd = &cobra.Command{
 		prop := args[len(args)-2]
 		path := strings.Join(args[:len(args)-2], " ")
 		resp, err := sendPatch("lapi_set", map[string]any{"path": path, "property": prop, "value": value})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }
@@ -59,7 +65,7 @@ var lapiCallCmd = &cobra.Command{
 	Long: "Call a LOM function. Without --, the last word is the function. Use -- to separate the path from the\n" +
 		"function and its arguments.\nExamples: max9cli lapi call live_set start_playing\n" +
 		"          max9cli lapi call live_set tracks 0 -- get_value 5",
-	Args:  cobra.MinimumNArgs(2),
+	Args: cobra.MinimumNArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// Heuristic: last arg that doesn't look like a number/path component is the function
 		// For simplicity: second-to-last is function, rest before is path, rest after is args
@@ -104,7 +110,9 @@ var lapiCallCmd = &cobra.Command{
 			params["args"] = callArgs
 		}
 		resp, err := sendPatch("lapi_call", params)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }
@@ -117,7 +125,9 @@ var lapiGetCountCmd = &cobra.Command{
 		childType := args[len(args)-1]
 		path := strings.Join(args[:len(args)-1], " ")
 		resp, err := sendPatch("lapi_getcount", map[string]any{"path": path, "child_type": childType})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }
@@ -129,7 +139,9 @@ var lapiChildrenCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		path := strings.Join(args, " ")
 		resp, err := sendPatch("lapi_children", map[string]any{"path": path})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }
@@ -141,7 +153,9 @@ var lapiInfoCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		path := strings.Join(args, " ")
 		resp, err := sendPatch("lapi_info", map[string]any{"path": path})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }
@@ -153,7 +167,9 @@ var lapiNavigateCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		path := strings.Join(args, " ")
 		resp, err := sendPatch("lapi_navigate", map[string]any{"path": path})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }
@@ -167,7 +183,9 @@ var paramsCmd = &cobra.Command{
 			params["device_path"] = strings.Join(args, " ")
 		}
 		resp, err := sendPatch("param_info", params)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }

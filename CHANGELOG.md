@@ -1,5 +1,35 @@
 # Changelog
 
+## [Unreleased]
+
+## [0.13.1] - 2026-12-14
+
+Agent fixes from an audit of the v8 agent; agent 0.13.1, max9cli.server 0.3.3 (unchanged). Each fix has a test in `agent/dispatcher_test.mjs` that fails on 0.13.0, named in brackets. Tested on Max 9.2.1. Relaunch Max after installing (the agent changed), then run `sp` again in every session.
+
+### Changed
+- `chk` and the signal check that `ao` runs on every 10th signal box are one analysis. Both now count `limi~` as a limiter, warn about a missing limiter only when a signal cord feeds a `dac~`, and see a cord from a box to itself as a feedback loop. `ao` warnings use `chk`'s wording. [`limi~ before dac~ counts as a limiter for chk and add_object alike (F-20)`, `a dac~ with no cord into it warns neither in chk nor in add_object (F-20)`, `a signal box corded to itself is a feedback loop for chk and add_object (F-20)`]
+- The smoke test sends the listener, parameter listener, matrix cell, image and `lapi_set_mode` actions through `raw` instead of listing them as not reachable from the CLI.
+
+### Fixed (agent)
+- `encapsulate` keeps whole-number arguments as written: `/ 2` and `pack 0 0` came back as `/ 2.` and `pack 0. 0.`. [`encapsulate keeps whole-number arguments of / and pack as written (F-1)`]
+- `encapsulate` refuses a subpatcher name already in use, before changing anything. A second call with the default name rebuilt its boxes inside the first subpatcher. [`encapsulate refuses a subpatcher name already in use and changes nothing (F-2)`]
+- `encapsulate` refuses boxes whose state is not in their text (gen~, gen, mc.gen~, v8.codebox, codebox, rnbo~, bpatcher, live.* and any `@embed 1` box), as it already refused a filled `[p]`. It copied the text only and lost the code, data or settings. [`encapsulate refuses boxes that keep state outside their text and changes nothing (F-4)`]
+- `io` reports a box's own inlet and outlet counts. It counted the ports with a cord, so an uncorded `+` read 1 inlet. [`io reports the box's port counts, with or without cords (F-3)`]
+- Two sessions on one patch keep their own preflight: one session leaving the patch reset the other's, and its next `ao` got PREFLIGHT REQUIRED. [`another session leaving a shared patcher keeps this session's preflight (F-5)`]
+- Two patchers with one name (two `[p sub]`, unnamed windows) keep their own layout state; `ao … auto` placed the first box of an empty one far down. [`two subpatchers with one name keep their own preflight and auto position (F-6)`]
+- `session destroy` drops the session's unlock, so the next client using that id no longer edits the agent's own patcher. [`session_destroy drops the destroyed session's unlock (F-7)`]
+- An unlocked session is told when its target was closed. [`an unlocked session is told that its target was closed (F-8)`]
+- A session inside a subpatcher that another session removed gets TARGET CLOSED instead of working on a freed patcher. [`a session inside a subpatcher another session removed is told its target is gone (F-16)`]
+- `clp` refuses `(unnamed)` and `(unsaved)`, the placeholder names `lp` prints, as `sp` does. It could close another session's patcher. [`clp refuses the placeholder names lp prints for a window without a name or file (F-9)`]
+- `chk` no longer names unnamed boxes: it labels them in its report only. The names it gave stayed in the patch. [`chk names no box: unnamed boxes are labelled in the report only (F-10)`]
+- `chk` passes a delay loop with a gain below 1 and flags `tapout~` straight into `tapin~`; the rule was inverted. [`chk passes a delay loop with a gain below 1 and flags unity feedback (F-11)`]
+- `chk` reads `comb~` feedback from its fifth argument, not the gain. [`chk reads comb~ feedback from the fifth argument (F-12)`]
+- `cn` on a missing box fails (exit 2, "Object not found"), as `io` does; it exited 0. [`cn on a missing box replies success false, as io does (F-13)`]
+- Object and parameter listeners no longer send replies under ids no client waits for. Read their values with `raw listener_getvalue` or `raw param_listener_getvalue`. [`a listener change sends no reply under an id no client waits for (F-14)`]
+- `buf-create` creates the buffer~; it only bound to an existing one and replied `created: true`. [`buf-create creates the buffer~, then sizes it in samples (F-17)`]
+- Session ids such as `constructor`, `toString` or `__proto__` work like any other id. `sp` never replied and other commands reported SESSION EXPIRED. [`a session id naming an inherited object member is an ordinary session (F-18)`]
+- The `task_create` action refuses `repeat_count`, which Max ignores there, and points to `task-repeat`. `task-create` never sends it. [`task_create refuses a repeat count it cannot set (F-19); folder_open of a missing path still opens`]
+
 ## [0.13.0] - 2026-12-14
 
 The planned batch in `apply --dry-run --json`; agent 0.12.3 and max9cli.server 0.3.3 (both unchanged). Tested on Max 9.2.1. Only the CLI changed: no Max relaunch is needed.

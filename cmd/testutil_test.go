@@ -26,8 +26,8 @@ type fakeCall struct {
 // with batch_operations following the dispatcher's semantics (stop at the first
 // throwing operation, report {completed,total,results,errors}, success true).
 type fakeMax struct {
-	objects map[string]string // varname -> obj_type
-	cords   map[string]bool   // "src:out->dst:in"
+	objects map[string]string            // varname -> obj_type
+	cords   map[string]bool              // "src:out->dst:in"
 	texts   map[string]string            // varname -> box text
 	rects   map[string][]float64         // varname -> position
 	attrs   map[string]map[string]string // varname -> attribute -> value as sent

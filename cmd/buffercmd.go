@@ -6,8 +6,8 @@ import (
 )
 
 var bufCmd = &cobra.Command{
-	Use:     "buf",
-	Short:   "Buffer operations",
+	Use:   "buf",
+	Short: "Buffer operations",
 }
 
 var bufInfoCmd = &cobra.Command{
@@ -16,7 +16,9 @@ var bufInfoCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		resp, err := sendPatch("buffer_info", map[string]any{"name": args[0]})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }
@@ -29,7 +31,9 @@ var bufPeekCmd = &cobra.Command{
 		resp, err := sendPatch("buffer_peek", map[string]any{
 			"name": args[0], "channel": parseInt(args[1]), "frame": parseInt(args[2]),
 		})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }
@@ -43,7 +47,9 @@ var bufPokeCmd = &cobra.Command{
 			"name": args[0], "channel": parseInt(args[1]),
 			"frame": parseInt(args[2]), "value": parseFloat(args[3]),
 		})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		return printResponse(resp)
 	},
 }

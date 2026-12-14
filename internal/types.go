@@ -71,12 +71,12 @@ type GuideResult struct {
 
 // JSAPIClass from js_api_classes
 type JSAPIClass struct {
-	Name        string           `json:"name"`
-	Description string           `json:"description"`
-	ParentClass string           `json:"parent_class"`
-	Category    string           `json:"category"`
-	Methods     []JSAPIMethod    `json:"methods"`
-	Properties  []JSAPIProperty  `json:"properties"`
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	ParentClass string          `json:"parent_class"`
+	Category    string          `json:"category"`
+	Methods     []JSAPIMethod   `json:"methods"`
+	Properties  []JSAPIProperty `json:"properties"`
 }
 
 type JSAPIMethod struct {

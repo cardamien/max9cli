@@ -9,11 +9,11 @@ import (
 
 func TestFormatObjectBrief(t *testing.T) {
 	obj := internal.ObjectResult{
-		Name:    "cycle~",
-		Module:  "msp",
-		Digest:  "Sinusoidal oscillator",
-		Inlets:  `[{"id":"0","name":"frequency","type":"signal/float","digest":"Set frequency"}]`,
-		Outlets: `[{"name":"signal","type":"signal","digest":"Output signal"}]`,
+		Name:      "cycle~",
+		Module:    "msp",
+		Digest:    "Sinusoidal oscillator",
+		Inlets:    `[{"id":"0","name":"frequency","type":"signal/float","digest":"Set frequency"}]`,
+		Outlets:   `[{"name":"signal","type":"signal","digest":"Output signal"}]`,
 		Arguments: `[{"name":"frequency","type":"float","optional":true}]`,
 		SeeAlso:   `[{"name":"saw~"},{"name":"rect~"}]`,
 	}

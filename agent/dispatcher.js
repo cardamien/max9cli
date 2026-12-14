@@ -1,8 +1,8 @@
 
 autowatch = 1; // 1
-const AGENT_VERSION = "0.12.3";
+const AGENT_VERSION = "0.13.1";
 // Fingerprint of this file, written by embed_dispatcher.py (sha256 of the file with this value blank, 12 hex).
-const AGENT_CODE_HASH = "c0cf5e4cca12";
+const AGENT_CODE_HASH = "b2098a04f3e1";
 inlets = 1; // Receive network messages here
 outlets = 2; // For status, responses
 
@@ -21,13 +21,13 @@ function named_dict(name) {
     }
     return d;
 }
-const sessions = {};  // session_id -> {patcher, stack, last_used}
+const sessions = Object.create(null);  // session_id -> {patcher, stack, last_used}
 // Session IDs come from the calling agent's session (one per agent session), so an
 // agent can sit idle through long discussions; expire only after a working day.
 const SESSION_TIMEOUT_MS = 12 * 60 * 60 * 1000;  // 12 hours
 // An expired session keeps a marker until it selects a new target, so its
 // commands fail loudly instead of silently running against root_patcher.
-const expired_sessions = {};  // session_id -> {patcher_name, expired_at}
+const expired_sessions = Object.create(null);  // session_id -> {patcher_name, expired_at}
 const EXPIRED_MARKER_TTL_MS = 7 * 24 * 60 * 60 * 1000;  // 7 days
 // Actions an expired session may still run: they pick a new target or inspect state.
 const TARGET_FREE_ACTIONS = new Set([
@@ -37,18 +37,18 @@ const TARGET_FREE_ACTIONS = new Set([
 ]);
 
 // Per-patcher spatial state — shared across all sessions operating on the same patcher
-const patcher_states = {};  // patcher_path -> {avoid_rect, obj_counter, msp_counter, last_bottom}
+// Patcher -> {avoid_rect, obj_counter, msp_counter, last_bottom}. Keyed by the patcher itself (sessions already
+// compare patchers by identity): keyed by name, two [p subpatch] boxes, poly~ voices and every unnamed window
+// shared one state, so a session skipped pos in an empty patcher and placed its first box below another's (F-6).
+const patcher_states = new WeakMap();
 
 function get_patcher_state(patcher) {
-    // Use scripting_name or varname as key since patchers don't have a reliable path
-    const key = patcher.name || "root";
-    patcher_states[key] ??= {
-        avoid_rect: false,
-        obj_counter: 0,
-        msp_counter: 0,
-        last_bottom: -1
-    };
-    return patcher_states[key];
+    let st = patcher_states.get(patcher);
+    if (!st) {
+        st = {avoid_rect: false, obj_counter: 0, msp_counter: 0, last_bottom: -1};
+        patcher_states.set(patcher, st);
+    }
+    return st;
 }
 let _active_session_id = null;  // set during dispatch
 
@@ -80,7 +80,7 @@ function cleanup_sessions() {
 // Patcher protection — infrastructure patchers self-register as protected
 // Uses filepath as stable identifier (object references may differ across navigation)
 var protected_patcher_paths = {};  // filepath_string -> display_name
-var unlocked_sessions = {};        // session_id -> true (session-scoped unlock)
+var unlocked_sessions = Object.create(null);  // session_id -> true (session-scoped unlock)
 
 // Self-register the agent patcher as protected on load
 // root_patcher.filepath gives the on-disk path of the abstraction
@@ -138,8 +138,9 @@ function target_refusal(sess, session_id) {
         } catch (e) {
             alive = true;  // the window list failed: do not refuse on a guess
         }
-        if (alive) return null;
-        sess.lost = sess.top_name;
+        const lost = alive ? path_lost(sess) : sess.top_name;
+        if (lost === null) return null;
+        sess.lost = lost;
         sess.patcher = root_patcher;
         sess.stack = [];
         sess.top = null;
@@ -151,6 +152,28 @@ function target_refusal(sess, session_id) {
         return `TARGET CLOSED: patcher '${sess.lost}' is no longer open, so session '${session_id}' has no target. ${pick}`;
     }
     return `NO TARGET: session '${session_id}' has no target patcher (commands would act on the max9cli agent). ${pick}`;
+}
+
+// The name of the first subpatcher on the session's path that is gone, or null. Walks down from the live top
+// patcher, one stack level at a time, touching only patchers already known alive: removing a [p] box frees its
+// subpatcher, and a session inside it kept acting on the freed patcher (F-16).
+function path_lost(sess) {
+    const stack = sess.stack || [];
+    try {
+        for (let i = 0; i < stack.length; i++) {
+            const left = stack[i].patcher;
+            const next = i + 1 < stack.length ? stack[i + 1].patcher : sess.patcher;
+            if (stack[i].name === "_parent") {
+                if (left.parentpatcher !== next) return "parent of " + (left.name || "subpatcher");
+                continue;
+            }
+            const box = left.getnamed(stack[i].name);
+            if (!box || typeof box.subpatcher !== "function" || box.subpatcher() !== next) return stack[i].name;
+        }
+    } catch (e) {
+        return null;  // could not read the path: do not refuse on a guess
+    }
+    return null;
 }
 
 // Console ownership. Max.log does not say which patcher a line came from, so one
@@ -539,9 +562,12 @@ function anything() {
         return;
     }
     var _sess = get_session(_active_session_id);
-    if (needs_target(data.action) && !unlocked_sessions[_active_session_id]) {
+    if (needs_target(data.action)) {
+        // An unlocked session may work on the agent's own patcher (no target), but a target it had that is now
+        // closed is refused like any other session's: the check used to be skipped for it entirely (F-8).
+        const had_target = !!_sess.top;
         const refusal = target_refusal(_sess, _active_session_id);
-        if (refusal) {
+        if (refusal && (!unlocked_sessions[_active_session_id] || had_target)) {
             outlet(1, "response", JSON.stringify({id: data.id || null, success: false, result: null, errors: [refusal]}));
             return;
         }
@@ -820,6 +846,8 @@ function anything() {
                 if (doomed) {
                     delete sessions[doomed];
                     delete expired_sessions[doomed];
+                    // As cleanup_sessions does: left here, the next client using the id inherited the unlock (F-7).
+                    delete unlocked_sessions[doomed];
                     unwatch_unused();  // the destroyed session's patchers may have no other watcher
                 }
                 break;
@@ -1462,7 +1490,9 @@ function save_session_state(sess, pstate) {
     sess.patcher = current_patcher;
     if (current_patcher !== root_patcher) delete expired_sessions[_active_session_id];
     sess.stack = patcher_stack;
-    pstate.avoid_rect = avoid_rect_called;
+    // sp, es, xs and ep reset avoid_rect_called for the patcher they moved to. Written into the state of the
+    // patcher left behind, it cancelled the pos of every other session still there (F-5).
+    if (get_patcher_state(current_patcher) === pstate) pstate.avoid_rect = avoid_rect_called;
     pstate.obj_counter = objects_added_counter;
     pstate.msp_counter = msp_objects_counter;
     pstate.last_bottom = last_bottom;
@@ -1696,11 +1726,19 @@ function get_object_io_info(request_id, varname) {
             outputs[outlet_n]++;
         }
     }
+    // The box's own counts. Counting ports that have a cord read 1/1 for any box without cords (F-3); that
+    // count stays only as the fallback when Max gives no attribute.
+    const ports = (attr, used) => {
+        let n = null;
+        try { n = obj.getboxattr(attr); } catch (e) { n = null; }
+        if (Array.isArray(n)) n = n[0];
+        return typeof n === "number" ? n : Math.max(used, 1);
+    };
     send_response(request_id, {
         varname: varname,
         maxclass: obj.maxclass,
-        num_inlets: Math.max(Object.keys(inputs).length, 1),
-        num_outlets: Math.max(Object.keys(outputs).length, 1),
+        num_inlets: ports("numinlets", Object.keys(inputs).length),
+        num_outlets: ports("numoutlets", Object.keys(outputs).length),
         inlet_connections: inputs,
         outlet_connections: outputs
     });
@@ -2094,7 +2132,7 @@ function add_object(x, y, type, args, var_name, request_id) {
 
     if (do_signal_safety && !is_batch) {
         // Route to signal safety check, which will send the response
-        run_signal_safety_for_add_object(request_id, warnings, result_data);
+        run_signal_safety_for_add_object(request_id, result_data);
     } else if (!is_batch) {
         var result = {"request_id": request_id, "results": result_data};
         outlet(1, "response", JSON.stringify(result));
@@ -2103,120 +2141,51 @@ function add_object(x, y, type, args, var_name, request_id) {
     return result_data;
 }
 
-function run_signal_safety_for_add_object(request_id, existing_warnings, result_data) {
-    var warnings = [];
-    var signal_objects = {};
-    var signal_connections = [];
-    var objects_to_check = [];
-
-    // Collect signal objects and connections
-    current_patcher.apply(function(obj) {
-        var mc = obj.maxclass;
-        if (!mc || mc === "patchline") return;
-
-        if (mc.charAt(mc.length - 1) === "~") {
-            var vn = obj.varname;
-            if (!vn) {
-                vn = "sig-" + Math.floor(Math.random() * 100000);
-                obj.varname = vn;
-            }
-            signal_objects[vn] = { maxclass: mc, varname: vn };
-
-            // [*~] reports maxclass "times~" (rules/object-gotchas.md): "*~" alone never matched
-            if (mc === "*~" || mc === "times~" || mc === "comb~") {
-                objects_to_check.push(vn);
-            }
-
-            var out_cords = obj.patchcords.outputs;
-            if (out_cords) {
-                for (var i = 0; i < out_cords.length; i++) {
-                    var dst = out_cords[i].dstobject;
-                    var dst_mc = dst.maxclass;
-                    if (dst_mc && dst_mc.charAt(dst_mc.length - 1) === "~") {
-                        var dst_vn = dst.varname || "sig-" + Math.floor(Math.random() * 100000);
-                        if (!dst.varname) dst.varname = dst_vn;
-                        signal_connections.push({
-                            src_varname: vn, src_maxclass: mc,
-                            dst_varname: dst_vn, dst_maxclass: dst_mc
-                        });
-                    }
-                }
-            }
-        }
-    });
-
-    // Build adjacency list for cycle detection
-    var adj = {};
-    for (var i = 0; i < signal_connections.length; i++) {
-        var conn = signal_connections[i];
-        if (!adj[conn.src_varname]) adj[conn.src_varname] = [];
-        adj[conn.src_varname].push({ dst_varname: conn.dst_varname, dst_maxclass: conn.dst_maxclass });
-    }
-
-    // Detect feedback loops
-    var visited = {};
-    var rec_stack = {};
-
-    function detect_cycle(node, path) {
-        if (rec_stack[node]) {
-            var cycle_start = path.indexOf(node);
-            var cycle_path = path.slice(cycle_start);
-            var has_tapin = false, tapin_is_direct = false;
-
-            for (var i = 0; i < cycle_path.length; i++) {
-                var curr_obj = signal_objects[cycle_path[i]];
-                if (curr_obj && curr_obj.maxclass === "tapin~") {
-                    has_tapin = true;
-                    var prev_idx = (i === 0) ? cycle_path.length - 1 : i - 1;
-                    var prev_obj = signal_objects[cycle_path[prev_idx]];
-                    if (prev_obj && prev_obj.maxclass === "tapout~") tapin_is_direct = true;
-                }
-            }
-
-            if (!(has_tapin && tapin_is_direct)) {
-                warnings.push({ type: "FEEDBACK_LOOP", message: "Dangerous feedback loop detected", objects: cycle_path });
-            }
-            return;
-        }
-        if (visited[node]) return;
-        visited[node] = true;
-        rec_stack[node] = true;
-        path.push(node);
-        var neighbors = adj[node] || [];
-        for (var i = 0; i < neighbors.length; i++) {
-            detect_cycle(neighbors[i].dst_varname, path.slice());
-        }
-        rec_stack[node] = false;
-    }
-
-    for (var vn in signal_objects) {
-        if (!visited[vn]) detect_cycle(vn, []);
-    }
-
-    // Check for missing limiter before dac~
-    var has_dac = false;
-    var limiter_types = ["clip~", "tanh~", "saturate~", "limiter~", "limi~", "omx.peaklim~", "omx.comp~"];
-    var has_limiter = false;
-
-    for (var vn in signal_objects) {
-        var mc = signal_objects[vn].maxclass;
-        if (mc === "dac~") has_dac = true;
-        if (limiter_types.indexOf(mc) !== -1) has_limiter = true;
-    }
-
-    if (has_dac && !has_limiter) {
-        warnings.push({ type: "NO_LIMITER", message: "No limiter before dac~. Consider adding clip~ or tanh~." });
-    }
-
-    // Complete signal safety check directly (gain/feedback arg checking)
-    var check_data = {
-        request_id: request_id,
-        is_add_object_response: true,
-        result_data: result_data,
-        signal_warnings: warnings,
-        objects_to_check: objects_to_check
+// Labels for the signal-safety analysis, one per box. An unnamed box gets a label here, not a scripting name:
+// chk is read-only, and the sig-N names it assigned stayed in the patch (and could collide) (F-10).
+function signal_labeler() {
+    const labels = new Map(), used = new Set();
+    return (obj) => {
+        let l = labels.get(obj);
+        if (l) return l;
+        const base = obj.varname || "(" + obj.maxclass + " at " + (obj.rect ? obj.rect[0] + "," + obj.rect[1] : "?") + ")";
+        l = base;
+        for (let k = 2; used.has(l); k++) l = base + "#" + k;
+        used.add(l);
+        labels.set(obj, l);
+        return l;
     };
-    complete_signal_safety(JSON.stringify(check_data));
+}
+
+// A signal loop is safe only through a delay (tapin~) with a fixed gain below 1 on it: tapin~ -> tapout~ ->
+// *~ 0.5 -> tapin~ decays. The rule was inverted: that loop warned, and tapout~ straight into tapin~ (unity
+// feedback, never decays) passed (F-11).
+function safe_delay_loop(cycle_objs) {
+    let tapin = false, damped = false;
+    for (const o of cycle_objs) {
+        if (!o) continue;
+        if (o.maxclass === "tapin~") tapin = true;
+        if (o.maxclass === "*~" || o.maxclass === "times~") {
+            const g = parseFloat(String(o.boxtext || "").trim().split(/\s+/)[1]);
+            if (!isNaN(g) && Math.abs(g) < 1) damped = true;
+        }
+    }
+    return tapin && damped;
+}
+
+// Every 10th signal box added outside a batch: the shared analysis (signal_safety), its warnings folded into
+// the add_object reply as text.
+function run_signal_safety_for_add_object(request_id, result_data) {
+    const warnings = signal_safety().warnings;
+    if (warnings.length > 0) {
+        result_data["signal_warnings"] = warnings.map(function(w) {
+            var msg = "[" + w.type + "] " + w.message;
+            if (w.object) msg += " (object: " + w.object + ")";
+            if (w.value !== undefined) msg += " value: " + w.value;
+            return msg;
+        });
+    }
+    outlet(1, "response", JSON.stringify({"request_id": request_id, "results": result_data}));
 }
 
 function autofit_object(obj, type, args) {
@@ -2704,6 +2673,13 @@ function is_inside(p, ancestor) {
 }
 
 function close_patcher(request_id, patcher_name, discard) {
+    // lp prints these for a window without a name or file. As names they matched Max's internal window or
+    // whichever unsaved patcher came first, possibly another session's (F-9); sp refuses them too.
+    if (patcher_name === "(unnamed)" || patcher_name === "(unsaved)") {
+        send_response(request_id, {success: false, error: "REFUSED: '" + patcher_name + "' is lp's placeholder for a "
+            + "window without a name or file, not a name; close the window by its own name or file path."});
+        return;
+    }
     const entry = collect_all_patchers().find(e => e.name === patcher_name || e.filepath === patcher_name);
     if (!entry) {
         send_response(request_id, {success: false, error: "Patcher not found: " + patcher_name});
@@ -2738,7 +2714,7 @@ function close_patcher(request_id, patcher_name, discard) {
         current_patcher = root_patcher;
         patcher_stack = [];
     }
-    delete patcher_states[p.name || "root"];
+    patcher_states.delete(p);
     // Close now, not from a deferred Task: a second close queued before the first fired would touch the
     // freed patcher ("object_class_internal: bad object" burst).
     if (discard && p.wind) p.wind.dirty = 0;  // otherwise Max stops on a Save dialog
@@ -3015,11 +2991,8 @@ function get_avoid_rect_position(request_id) {
 
 function get_object_connections(request_id, var_name) {
     var obj = current_patcher.getnamed(var_name);
-    if (!obj) {
-        var results = {"request_id": request_id, "results": {"error": "Object not found: " + var_name}};
-        outlet(1, "response", JSON.stringify(results, null, 0));
-        return;
-    }
+    // As io does: a bare {error} was wrapped as a success and the CLI exited 0 (F-13).
+    if (!obj) { send_error_response(request_id, "Object not found: " + var_name); return; }
 
     var inputs = [];
     var outputs = [];
@@ -3239,191 +3212,98 @@ function autofit_existing(var_name) {
 // ========================================
 // Signal safety analysis:
 
-function check_signal_safety(request_id) {
-    var warnings = [];
-    var signal_objects = {};  // varname -> {maxclass, args, boxtext}
-    var signal_connections = [];  // {src_varname, src_outlet, dst_varname, dst_inlet}
+// One signal-safety analysis for chk and for add_object's every-10th check. The two copies had drifted: limi~
+// was a limiter in one only, one warned on a dac~ with no cord into it, and both read patchcords.outputs, which
+// leaves out a cord from a box to itself (F-20). Read-only: boxes get labels, never names (F-10).
+function signal_safety() {
+    const warnings = [];
+    const label = signal_labeler();
+    const signal_objects = Object.create(null);  // label -> {maxclass, boxtext}
+    const adj = Object.create(null);             // label -> [label]
+    const is_signal = (mc) => !!mc && mc.charAt(mc.length - 1) === "~";
+    let connections = 0, dac_fed = false;
 
-    // 1. Collect all signal objects and connections
+    // 1. Signal boxes and the signal cords between them, cords to itself included (out_cords).
     current_patcher.apply(function(obj) {
-        var mc = obj.maxclass;
-        if (!mc || mc === "patchline") return;
-
-        // Check if it's a signal object (ends with ~)
-        if (mc.charAt(mc.length - 1) === "~") {
-            var vn = obj.varname;
-            if (!vn) {
-                vn = "sig-" + Math.floor(Math.random() * 100000);
-                obj.varname = vn;
-            }
-            signal_objects[vn] = {
-                maxclass: mc,
-                varname: vn,
-                rect: obj.rect
-            };
-
-            // Get connections
-            var out_cords = obj.patchcords.outputs;
-            if (out_cords) {
-                for (var i = 0; i < out_cords.length; i++) {
-                    var dst = out_cords[i].dstobject;
-                    var dst_mc = dst.maxclass;
-                    // Only track signal connections
-                    if (dst_mc && dst_mc.charAt(dst_mc.length - 1) === "~") {
-                        var dst_vn = dst.varname;
-                        if (!dst_vn) {
-                            dst_vn = "sig-" + Math.floor(Math.random() * 100000);
-                            dst.varname = dst_vn;
-                        }
-                        signal_connections.push({
-                            src_varname: vn,
-                            src_maxclass: mc,
-                            src_outlet: out_cords[i].srcoutlet,
-                            dst_varname: dst_vn,
-                            dst_maxclass: dst_mc,
-                            dst_inlet: out_cords[i].dstinlet
-                        });
-                    }
-                }
-            }
+        if (!is_signal(obj.maxclass)) return;
+        const vn = label(obj);
+        signal_objects[vn] = {maxclass: obj.maxclass, boxtext: obj.boxtext || ""};
+        for (const c of out_cords(obj)) {
+            const dst_mc = c.dstobject.maxclass;
+            if (!is_signal(dst_mc)) continue;
+            (adj[vn] = adj[vn] || []).push(label(c.dstobject));
+            connections++;
+            if (dst_mc === "dac~") dac_fed = true;
         }
     });
 
-    // 2. Collect objects that need arg checking
-    var objects_to_check = [];
-    for (var vn in signal_objects) {
-        var obj = signal_objects[vn];
-        if (obj.maxclass === "*~" || obj.maxclass === "times~" || obj.maxclass === "comb~") {
-            objects_to_check.push(vn);
+    // 2. Feedback loops: safe only through tapin~ with a gain below 1 on the loop (safe_delay_loop, F-11).
+    const visited = Object.create(null), on_path = Object.create(null);
+    function visit(node, path) {
+        if (on_path[node]) {
+            const cycle = path.slice(path.indexOf(node));
+            if (!safe_delay_loop(cycle.map(function(l) { return signal_objects[l]; }))) {
+                warnings.push({type: "FEEDBACK_LOOP", message: "Potentially dangerous feedback loop detected", objects: cycle});
+            }
+            return;
         }
+        if (visited[node]) return;
+        visited[node] = on_path[node] = true;
+        path.push(node);
+        for (const next of adj[node] || []) visit(next, path.slice());
+        on_path[node] = false;
     }
+    for (const vn in signal_objects) if (!visited[vn]) visit(vn, []);
 
-    // 3. Build adjacency list for cycle detection
-    var adj = {};  // src_varname -> [{dst_varname, dst_maxclass}]
-    for (var i = 0; i < signal_connections.length; i++) {
-        var conn = signal_connections[i];
-        if (!adj[conn.src_varname]) {
-            adj[conn.src_varname] = [];
-        }
-        adj[conn.src_varname].push({
-            dst_varname: conn.dst_varname,
-            dst_maxclass: conn.dst_maxclass,
-            src_maxclass: conn.src_maxclass
+    // 3. A dac~ fed by a signal cord, with no limiter anywhere in the patch. An unconnected dac~ plays nothing.
+    const limiters = ["clip~", "tanh~", "saturate~", "limiter~", "limi~", "omx.peaklim~", "omx.comp~"];
+    const has_limiter = Object.values(signal_objects).some(function(o) { return limiters.indexOf(o.maxclass) !== -1; });
+    if (dac_fed && !has_limiter) {
+        warnings.push({
+            type: "NO_LIMITER",
+            message: "No limiter detected before dac~. Consider adding clip~, tanh~, or similar to prevent clipping.",
+            suggestion: "Add [clip~ -1. 1.] or [tanh~] before dac~"
         });
     }
 
-    // 4. Check for feedback loops (excluding valid tapin~/tapout~ patterns)
-    // Valid: tapout~ -> ... -> tapin~ (direct to tapin~ is OK)
-    // Invalid: tapout~ -> ... -> something before tapin~ in the chain
-    var visited = {};
-    var rec_stack = {};
-
-    function detect_cycle(node, path) {
-        if (rec_stack[node]) {
-            // Found a cycle - check if it's a valid delay feedback
-            var cycle_start = path.indexOf(node);
-            var cycle_path = path.slice(cycle_start);
-
-            // Check if cycle goes through tapin~
-            var has_tapin = false;
-            var tapin_is_direct_target = false;
-
-            for (var i = 0; i < cycle_path.length; i++) {
-                var curr = cycle_path[i];
-                var curr_obj = signal_objects[curr];
-                if (curr_obj && curr_obj.maxclass === "tapin~") {
-                    has_tapin = true;
-                    // Check if the connection TO tapin~ is from tapout~
-                    var prev_idx = (i === 0) ? cycle_path.length - 1 : i - 1;
-                    var prev = cycle_path[prev_idx];
-                    var prev_obj = signal_objects[prev];
-                    if (prev_obj && prev_obj.maxclass === "tapout~") {
-                        tapin_is_direct_target = true;
-                    }
-                }
+    // 4. Gain and feedback arguments, read from each box's text.
+    for (const vn in signal_objects) {
+        const mc = signal_objects[vn].maxclass;
+        const parts = signal_objects[vn].boxtext.split(" ");
+        if ((mc === "*~" || mc === "times~") && parts.length > 1) {
+            // [*~] reports maxclass "times~" (rules/object-gotchas.md); its one argument is the gain.
+            const gain = parseFloat(parts[1]);
+            if (!isNaN(gain) && gain > 1.0) {
+                warnings.push({type: "HIGH_GAIN", message: "*~ with gain > 1.0 may cause clipping", object: vn, value: gain});
             }
-
-            if (has_tapin && tapin_is_direct_target) {
-                // Valid delay feedback - tapout~ connects directly to tapin~
-                return false;
-            }
-
-            // Invalid feedback loop
-            warnings.push({
-                type: "FEEDBACK_LOOP",
-                message: "Potentially dangerous feedback loop detected",
-                objects: cycle_path
-            });
-            return true;
-        }
-
-        if (visited[node]) return false;
-
-        visited[node] = true;
-        rec_stack[node] = true;
-        path.push(node);
-
-        var neighbors = adj[node] || [];
-        for (var i = 0; i < neighbors.length; i++) {
-            detect_cycle(neighbors[i].dst_varname, path.slice());
-        }
-
-        rec_stack[node] = false;
-        return false;
-    }
-
-    for (var vn in signal_objects) {
-        if (!visited[vn]) {
-            detect_cycle(vn, []);
-        }
-    }
-
-    // 5. Check for missing limiter before dac~
-    var has_dac = false;
-    var dac_inputs = [];
-
-    for (var i = 0; i < signal_connections.length; i++) {
-        var conn = signal_connections[i];
-        if (conn.dst_maxclass === "dac~") {
-            has_dac = true;
-            dac_inputs.push(conn.src_varname);
-        }
-    }
-
-    if (has_dac) {
-        // Check if any limiter objects exist in the patch
-        var limiter_types = ["clip~", "tanh~", "saturate~", "limiter~", "omx.peaklim~", "omx.comp~"];
-        var has_limiter = false;
-
-        for (var vn in signal_objects) {
-            if (limiter_types.indexOf(signal_objects[vn].maxclass) !== -1) {
-                has_limiter = true;
-                break;
+        } else if (mc === "comb~" && parts.length >= 6) {
+            // comb~ args: max delay, delay, gain, feedforward, feedback (refpage). Feedback is parts[5]; parts[3]
+            // is the gain, which was read as the feedback (F-12).
+            const feedback = parseFloat(parts[5]);
+            if (!isNaN(feedback) && Math.abs(feedback) >= 1.0) {
+                warnings.push({type: "UNSAFE_FEEDBACK", message: "comb~ feedback >= 1.0 will cause runaway gain", object: vn, value: feedback});
             }
         }
-
-        if (!has_limiter) {
-            warnings.push({
-                type: "NO_LIMITER",
-                message: "No limiter detected before dac~. Consider adding clip~, tanh~, or similar to prevent clipping.",
-                suggestion: "Add [clip~ -1. 1.] or [tanh~] before dac~"
-            });
-        }
     }
 
-    // 6. Complete signal safety check directly (gain/feedback arg checking via boxtext)
-    var check_data = {
-        request_id: request_id,
-        warnings: warnings,
-        objects_to_check: objects_to_check,
-        signal_objects_count: Object.keys(signal_objects).length,
-        signal_connections_count: signal_connections.length
-    };
-    complete_signal_safety(JSON.stringify(check_data));
+    return {warnings: warnings, signal_objects_count: Object.keys(signal_objects).length, signal_connections_count: connections};
+}
+
+function check_signal_safety(request_id) {
+    const a = signal_safety();
+    outlet(1, "response", JSON.stringify({"request_id": request_id, "results": {
+        "safe": a.warnings.length === 0,
+        "warnings": a.warnings,
+        "signal_objects_count": a.signal_objects_count,
+        "signal_connections_count": a.signal_connections_count
+    }}));
 }
 
 // ========================================
 // Encapsulate function:
+
+// Boxes encapsulate cannot rebuild from their text: the text names the box, the contents live elsewhere.
+const TEXT_ONLY_UNSAFE = new Set(["gen~", "gen", "mc.gen~", "v8.codebox", "codebox", "rnbo~", "bpatcher"]);
 
 function encapsulate(request_id, varnames, subpatcher_name, subpatcher_varname) {
     // Check if we're at root level - encapsulate only works at root currently
@@ -3434,6 +3314,11 @@ function encapsulate(request_id, varnames, subpatcher_name, subpatcher_varname) 
         }};
         outlet(1, "response", JSON.stringify(result));
         return;
+    }
+
+    // The moved boxes are found again by this name: a second box under it made the rebuild fill the first one.
+    if (current_patcher.getnamed(subpatcher_varname)) {
+        throw new Error(`a box is already named ${subpatcher_varname}; give the new subpatcher another name (--varname)`);
     }
 
     // 1. Collect objects and validate
@@ -3458,6 +3343,13 @@ function encapsulate(request_id, varnames, subpatcher_name, subpatcher_varname) 
         if (inner && inner.firstobject) {
             throw new Error(`${vn} is a subpatcher with objects inside; encapsulating it would empty it. `
                 + `Leave it out, or move its contents first`);
+        }
+        // Code, embedded data and parameter settings live outside the box text and were lost the same way.
+        const cls = typed || obj.maxclass || "";
+        if (TEXT_ONLY_UNSAFE.has(cls) || TEXT_ONLY_UNSAFE.has(obj.maxclass) || cls.startsWith("live.")
+            || /@embed\s+1\b/.test(String(obj.boxtext || ""))) {
+            throw new Error(`${vn} (${cls}) keeps code, embedded data or settings outside its box text; `
+                + `encapsulating it would lose them. Leave it out`);
         }
         varname_set[vn] = true;
         objects.push({
@@ -3651,91 +3543,6 @@ function encapsulate(request_id, varnames, subpatcher_name, subpatcher_varname) 
 // ========================================
 // V8 handler functions (boxtext access):
 
-function complete_signal_safety(data_str) {
-    var data = safe_parse_json(data_str);
-    if (!data) return;
-
-    var p = current_patcher;
-    var request_id = data.request_id;
-    var warnings = data.warnings || [];
-    var objects_to_check = data.objects_to_check || [];
-
-    // Check *~ and comb~ objects for dangerous gain/feedback values
-    for (var i = 0; i < objects_to_check.length; i++) {
-        var vn = objects_to_check[i];
-        var obj = p.getnamed(vn);
-        if (!obj) continue;
-
-        var boxtext = obj.boxtext || "";
-        var parts = boxtext.split(" ");
-        var mc = obj.maxclass;
-
-        if (mc === "*~" || mc === "times~") {
-            // Check for gain > 1.0
-            // *~ can have 0 or 1 argument (the gain multiplier)
-            if (parts.length > 1) {
-                var gain = parseFloat(parts[1]);
-                if (!isNaN(gain) && gain > 1.0) {
-                    warnings.push({
-                        type: "HIGH_GAIN",
-                        message: "*~ with gain > 1.0 may cause clipping",
-                        object: vn,
-                        value: gain
-                    });
-                }
-            }
-        } else if (mc === "comb~") {
-            // comb~ args: maxdelay delay feedback feedforward gain
-            // feedback is the 3rd argument (index 3 in parts, since parts[0] is "comb~")
-            if (parts.length >= 4) {
-                var feedback = parseFloat(parts[3]);
-                if (!isNaN(feedback) && Math.abs(feedback) >= 1.0) {
-                    warnings.push({
-                        type: "UNSAFE_FEEDBACK",
-                        message: "comb~ feedback >= 1.0 will cause runaway gain",
-                        object: vn,
-                        value: feedback
-                    });
-                }
-            }
-        }
-    }
-
-    // Return results
-    if (data.is_add_object_response) {
-        // Response for add_object with signal safety check
-        var result_data = data.result_data || {"success": true};
-        var signal_warnings = (data.signal_warnings || []).concat(warnings);
-
-        if (signal_warnings.length > 0) {
-            var signal_msgs = [];
-            for (var i = 0; i < signal_warnings.length; i++) {
-                var w = signal_warnings[i];
-                var msg = "[" + w.type + "] " + w.message;
-                if (w.object) msg += " (object: " + w.object + ")";
-                if (w.value !== undefined) msg += " value: " + w.value;
-                signal_msgs.push(msg);
-            }
-            result_data["signal_warnings"] = signal_msgs;
-        }
-
-        var result = { "request_id": request_id, "results": result_data };
-        outlet(1, "response", JSON.stringify(result));
-    } else {
-        // Manual check_signal_safety call - send full response
-        var result = {
-            "request_id": request_id,
-            "results": {
-                "safe": warnings.length === 0,
-                "warnings": warnings,
-                "signal_objects_count": data.signal_objects_count,
-                "signal_connections_count": data.signal_connections_count
-            }
-        };
-        outlet(1, "response", JSON.stringify(result));
-    }
-}
-
 function complete_encapsulate(data_str) {
     var data = safe_parse_json(data_str);
     if (!data) return;
@@ -3845,13 +3652,10 @@ function complete_encapsulate(data_str) {
 
         // Create object in subpatcher (use float formatting for sensitive objects)
         var new_obj;
-        if (FLOAT_SENSITIVE_OBJECTS[obj_type] && obj_args.length > 0) {
-            var formatted_args = [];
-            for (var j = 0; j < obj_args.length; j++) {
-                formatted_args.push(format_float_arg(obj_args[j]));
-            }
-            var boxtext_str = obj_type + " " + formatted_args.join(" ");
-            new_obj = subpatch.newdefault(o.new_x, o.new_y, boxtext_str);
+        if (FLOAT_SENSITIVE_OBJECTS[obj_type] && obj_args.length > 0 && boxtext) {
+            // The box text as Max shows it: "/ 2" stays integer division. Reformatting the parsed numbers
+            // made it "/ 2." (F-1).
+            new_obj = subpatch.newdefault(o.new_x, o.new_y, boxtext);
         } else {
             new_obj = subpatch.newdefault(o.new_x, o.new_y, obj_type, obj_args);
         }
@@ -4305,6 +4109,9 @@ function max_setcolor_handler(colorname, r, g, b, a) {
 
 function buffer_create(request_id, name, duration, channels) {
     var buf = new Buffer(name);
+    // new Buffer(name) only binds to a buffer~ of that name; create() makes one (v8 only, docs.cycling74.com/
+    // apiref/js/buffer). Without it, buf-create replied created:true and no buffer~ existed (F-17).
+    buf.create(name);
     if (duration && channels) {
         buf.send("sizeinsamps", duration, channels);
     }
@@ -4527,26 +4334,17 @@ function polybuffer_clear(name) {
 var _listeners = {};
 var _listener_counter = 0;
 
+function listener_ignore() {}
+
 function listener_create(request_id, varname, attr_name) {
     var obj = current_patcher.getnamed(varname);
     if (!obj) { send_error_response(request_id, "Object not found: " + varname); return; }
 
     var lid = "listener_" + (++_listener_counter);
-    var callback = function(data) {
-        // Send notification via outlet
-        outlet(1, "response", JSON.stringify({
-            id: lid,
-            success: true,
-            result: {
-                type: "listener_notification",
-                listener_id: lid,
-                varname: varname,
-                attr_name: data.attrname || null,
-                value: data.value
-            },
-            errors: []
-        }));
-    };
+    // Read the value with listener_getvalue. A notification was sent as a reply under the id listener_N, which
+    // no client waits for: max9cli.server drops a reply without a pending request, so nothing ever arrived, and
+    // a destroyed listener went on sending until it was collected (F-14).
+    var callback = listener_ignore;
 
     var listener;
     if (attr_name) {
@@ -4624,19 +4422,7 @@ function param_info_getinfo(request_id, param_name) {
 
 function param_listener_create(request_id, param_name) {
     var plid = "paraml_" + (++_param_listener_counter);
-    var callback = function(data) {
-        outlet(1, "response", JSON.stringify({
-            id: plid,
-            success: true,
-            result: {
-                type: "param_listener_notification",
-                listener_id: plid,
-                param_name: param_name,
-                value: data.value
-            },
-            errors: []
-        }));
-    };
+    var callback = listener_ignore;  // read with param_listener_getvalue, as listener_create explains (F-14)
 
     var pl = new ParameterListener(param_name, callback);
     _param_listeners[plid] = pl;
@@ -5013,12 +4799,15 @@ var _tasks = {};
 var _task_counter = 0;
 
 function task_create(request_id, fn_body, interval, repeat_count) {
+    // Task.iterations is read-only: the count used to vanish in an empty catch while the reply said success (F-19).
+    if (repeat_count !== undefined) {
+        throw new Error("repeat_count is not set at creation (Task.iterations is read-only): start the task with "
+            + "task_repeat <task_id> <interval> <count>");
+    }
     var tid = "task_" + (++_task_counter);
     var fn = new Function(fn_body);
     var t = new Task(fn);
     if (interval !== undefined) t.interval = interval;
-    // Note: t.iterations may not be settable in v8.codebox context
-    try { if (repeat_count !== undefined) t.iterations = repeat_count; } catch(e) {}
     _tasks[tid] = t;
     send_response(request_id, {task_id: tid, interval: t.interval});
 }
