@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.2] - 2026-12-14
+
+Agent fixes for cords from a box to itself; agent 0.12.2, max9cli.server 0.3.3 (unchanged). Each fix has a test that fails on 0.12.1, named in brackets. Tested on Max 9.2.1. Relaunch Max after installing (the agent changed), then run `sp` again in every session.
+
+### Fixed (agent)
+- A cord from a box to itself now shows in `ls`, `cn`, `io` and `patchlines`, is shaped by `cs`, and survives `encapsulate`. Max lists such a cord under inputs only, and these commands read the outputs. [`a cord from a box to itself shows in ls, connections, io, patchlines and cord-shape`, `encapsulate keeps a cord from a moved box to itself`]
+- The agent reads a box's cords once per use and copies them: Max rewrites the cord entries of an earlier read when a box's cords are read again. [`recreate_with_args keeps a cord to another box and one to itself`; the test fake now rewrites earlier entries the same way]
+
 ## [0.12.1] - 2026-12-14
 
 A bug-fix release from an audit of every layer; agent 0.12.1, max9cli.server 0.3.3 (unchanged). Each fix has a test that fails on 0.12.0, named in brackets. Tested on Max 9.2.1. Relaunch Max after installing (the agent changed), then run `sp` again in every session.

@@ -1,8 +1,8 @@
 
 autowatch = 1; // 1
-const AGENT_VERSION = "0.12.1";
+const AGENT_VERSION = "0.12.2";
 // Fingerprint of this file, written by embed_dispatcher.py (sha256 of the file with this value blank, 12 hex).
-const AGENT_CODE_HASH = "254c898431cd";
+const AGENT_CODE_HASH = "1a483849af9e";
 inlets = 1; // Receive network messages here
 outlets = 2; // For status, responses
 
@@ -1664,9 +1664,9 @@ function get_object_io_info(request_id, varname) {
             inputs[inlet]++;
         }
     }
-    if (pc && pc.outputs) {
-        for (var i = 0; i < pc.outputs.length; i++) {
-            var outlet_n = pc.outputs[i].srcoutlet;
+    if (pc) {
+        for (const c of out_cords(obj)) {
+            const outlet_n = c.srcoutlet;
             if (!outputs[outlet_n]) outputs[outlet_n] = 0;
             outputs[outlet_n]++;
         }
@@ -1714,10 +1714,10 @@ function get_patchlines_handler(request_id) {
     var patchlines = [];
     current_patcher.apply(function(obj) {
         if (obj.maxclass && obj.maxclass !== "patchline" && obj.patchcords) {
-            var pc = obj.patchcords;
-            if (pc.outputs) {
-                for (var i = 0; i < pc.outputs.length; i++) {
-                    var c = pc.outputs[i];
+            const cords = out_cords(obj);
+            if (cords.length) {
+                for (let i = 0; i < cords.length; i++) {
+                    const c = cords[i];
                     patchlines.push({
                         src_varname: obj.varname || "",
                         src_outlet: c.srcoutlet,
@@ -2597,13 +2597,13 @@ function set_cord_shape(mode, src, outlet_idx, dst, inlet_idx, points) {
         const a = current_patcher.getnamed(src), b = current_patcher.getnamed(dst);
         if (!a) throw new Error("Object not found: " + src);
         if (!b) throw new Error("Object not found: " + dst);
-        const hit = (a.patchcords.outputs || []).some(c => c.srcoutlet === Number(outlet_idx) &&
+        const hit = out_cords(a).some(c => c.srcoutlet === Number(outlet_idx) &&
             c.dstobject.varname === dst && c.dstinlet === Number(inlet_idx));
         if (!hit) throw new Error("no cord " + src + ":" + outlet_idx + " -> " + dst + ":" + inlet_idx);
         one(src, Number(outlet_idx), dst, Number(inlet_idx));
     } else {
         for (let o = current_patcher.firstobject; o; o = o.nextobject) {
-            for (const c of (o.patchcords.outputs || [])) {
+            for (const c of out_cords(o)) {
                 if (o.varname && c.dstobject.varname) one(o.varname, c.srcoutlet, c.dstobject.varname, c.dstinlet);
                 else skipped++;
             }
@@ -2895,7 +2895,7 @@ function collect_objects(obj) {
     }
     const unnamed = listing_temp_set.has(obj.varname);
 
-    var outputs = obj.patchcords.outputs;
+    const outputs = out_cords(obj);
     if (outputs.length){
         for (var i = 0; i < outputs.length; i++) {
             lines.push({patchline: {
@@ -2999,16 +2999,13 @@ function get_object_connections(request_id, var_name) {
     var inputs = [];
     var outputs = [];
 
-    // Get output connections (from this object to others)
-    var out_cords = obj.patchcords.outputs;
-    if (out_cords && out_cords.length) {
-        for (var i = 0; i < out_cords.length; i++) {
-            outputs.push({
-                src_outlet: out_cords[i].srcoutlet,
-                dst_varname: out_cords[i].dstobject.varname,
-                dst_inlet: out_cords[i].dstinlet
-            });
-        }
+    // Get output connections (from this object to others, and to itself)
+    for (const c of out_cords(obj)) {
+        outputs.push({
+            src_outlet: c.srcoutlet,
+            dst_varname: c.dstobject.varname,
+            dst_inlet: c.dstinlet
+        });
     }
 
     // Get input connections (from other objects to this one)
@@ -3039,11 +3036,19 @@ const RECREATE_CONTENT_BOXES = new Set(["message", "comment", "textedit", "numbe
     "matrixctrl", "radiogroup", "incdec", "panel", "fpic", "bpatcher", "attrui", "preset", "number~", "gain~",
     "meter~", "scope~", "spectroscope~", "swatch", "playbar", "filtergraph~"]);
 
+// A box's cords, read once and copied. Max 9.2.1 reuses the entries of obj.patchcords: a second read rewrites
+// the entries an earlier read returned (checked live 2026-12-14), so no entry is kept across reads.
+function cords_of(obj) {
+    const pc = obj.patchcords;
+    const copy = c => ({srcobject: c.srcobject, srcoutlet: c.srcoutlet, dstobject: c.dstobject, dstinlet: c.dstinlet});
+    return {outputs: (pc.outputs || []).map(copy), inputs: (pc.inputs || []).map(copy)};
+}
+
 // The cords from a box to itself, each once, from whichever patchcords list holds them.
-function self_cords(obj) {
+function self_cords(obj, cords = cords_of(obj)) {
     const seen = new Set();
     const out = [];
-    for (const c of [...(obj.patchcords.outputs || []), ...(obj.patchcords.inputs || [])]) {
+    for (const c of [...cords.outputs, ...cords.inputs]) {
         if (c.srcobject !== obj || c.dstobject !== obj) continue;
         const key = c.srcoutlet + ":" + c.dstinlet;
         if (seen.has(key)) continue;
@@ -3051,6 +3056,11 @@ function self_cords(obj) {
         out.push(c);
     }
     return out;
+}
+
+// Every cord leaving a box, cords to itself included: Max lists those under inputs only.
+function out_cords(obj, cords = cords_of(obj)) {
+    return [...cords.outputs.filter(c => c.dstobject !== obj), ...self_cords(obj, cords)];
 }
 
 function recreate_with_args(request_id, var_name, new_args) {
@@ -3090,11 +3100,9 @@ function recreate_with_args(request_id, var_name, new_args) {
     // there dropped it on rc / rt. self_cords takes it from either list, once.
     const outputs = [];
     const inputs = [];
-    for (const c of obj.patchcords.outputs || []) {
-        if (c.dstobject !== obj) outputs.push({src_outlet: c.srcoutlet, dst: c.dstobject, dst_inlet: c.dstinlet});
-    }
-    for (const c of self_cords(obj)) outputs.push({src_outlet: c.srcoutlet, dst: obj, dst_inlet: c.dstinlet});
-    for (const c of obj.patchcords.inputs || []) {
+    const cords = cords_of(obj);
+    for (const c of out_cords(obj, cords)) outputs.push({src_outlet: c.srcoutlet, dst: c.dstobject, dst_inlet: c.dstinlet});
+    for (const c of cords.inputs) {
         if (c.srcobject !== obj) inputs.push({src: c.srcobject, src_outlet: c.srcoutlet, dst_inlet: c.dstinlet});
     }
 
@@ -3143,9 +3151,9 @@ function recreate_with_args(request_id, var_name, new_args) {
         try { current_patcher.connect(c.src, c.src_outlet, new_obj, c.dst_inlet); } catch (e) { /* counted below */ }
     }
     // A cord from the box to itself is counted once, with the outputs.
-    const restored_out = (new_obj.patchcords.outputs || []).filter(c => c.dstobject !== new_obj).length
-        + self_cords(new_obj).length;
-    const restored_in = (new_obj.patchcords.inputs || []).filter(c => c.srcobject !== new_obj).length;
+    const new_cords = cords_of(new_obj);
+    const restored_out = out_cords(new_obj, new_cords).length;
+    const restored_in = new_cords.inputs.filter(c => c.srcobject !== new_obj).length;
     const lost = outputs.length + inputs.length - restored_out - restored_in;
     if (lost > 0) post(`Recreated ${var_name} lost ${lost} cord(s): the new text has fewer inlets or outlets\n`);
 
@@ -3453,11 +3461,11 @@ function encapsulate(request_id, varnames, subpatcher_name, subpatcher_varname) 
         var obj = objects[i].obj;
         var vn = objects[i].varname;
 
-        // Check outputs
-        var out_cords = obj.patchcords.outputs;
-        if (out_cords) {
-            for (var j = 0; j < out_cords.length; j++) {
-                var dst_obj = out_cords[j].dstobject;
+        // Check outputs (cords to itself included)
+        const cords = out_cords(obj);
+        if (cords.length) {
+            for (let j = 0; j < cords.length; j++) {
+                const dst_obj = cords[j].dstobject;
                 var dst_vn = dst_obj.varname;
                 // Assign varname if missing
                 if (!dst_vn) {
@@ -3467,16 +3475,16 @@ function encapsulate(request_id, varnames, subpatcher_name, subpatcher_varname) 
                 if (varname_set[dst_vn]) {
                     internal_connections.push({
                         src_varname: vn,
-                        src_outlet: out_cords[j].srcoutlet,
+                        src_outlet: cords[j].srcoutlet,
                         dst_varname: dst_vn,
-                        dst_inlet: out_cords[j].dstinlet
+                        dst_inlet: cords[j].dstinlet
                     });
                 } else {
                     external_outputs.push({
                         src_varname: vn,
-                        src_outlet: out_cords[j].srcoutlet,
+                        src_outlet: cords[j].srcoutlet,
                         dst_varname: dst_vn,
-                        dst_inlet: out_cords[j].dstinlet
+                        dst_inlet: cords[j].dstinlet
                     });
                 }
             }

@@ -20,8 +20,19 @@ class FakeBox {
         this._sub = sub;
         this._attrs = { numinlets: 2, numoutlets: 1 };
         this._messages = [];
-        this.patchcords = { inputs: [], outputs: [] };
+        this._cords = { inputs: [], outputs: [] };
+        this._read = [];
         this.nextobject = null;
+    }
+    // Max 9.2.1 reuses the entries of a box's patchcords: a second read rewrites the entries an earlier read
+    // returned (checked live 2026-12-14). Each read here empties the earlier entries, so code that keeps an
+    // entry across a second read fails.
+    get patchcords() {
+        for (const e of this._read) for (const k of Object.keys(e)) delete e[k];
+        const copy = (c) => ({ ...c });
+        const pc = { inputs: this._cords.inputs.map(copy), outputs: this._cords.outputs.map(copy) };
+        this._read = [...pc.inputs, ...pc.outputs];
+        return pc;
     }
     subpatcher() { return this._sub; }
     getattrnames() { return Object.keys(this._attrs); }
@@ -78,14 +89,14 @@ class FakePatcher {
     connect(src, outIdx, dst, inIdx) {
         const cord = { srcobject: src, srcoutlet: outIdx, dstobject: dst, dstinlet: inIdx };
         // Max 9.2.1 lists a cord from a box to itself under inputs only (checked live 2026-12-14).
-        if (src !== dst) src.patchcords.outputs.push(cord);
-        dst.patchcords.inputs.push(cord);
+        if (src !== dst) src._cords.outputs.push(cord);
+        dst._cords.inputs.push(cord);
     }
     disconnect(src, outIdx, dst, inIdx) {
-        src.patchcords.outputs = src.patchcords.outputs.filter(
+        src._cords.outputs = src._cords.outputs.filter(
             (c) => !(c.srcoutlet === outIdx && c.dstobject === dst && c.dstinlet === inIdx)
         );
-        dst.patchcords.inputs = dst.patchcords.inputs.filter(
+        dst._cords.inputs = dst._cords.inputs.filter(
             (c) => !(c.srcobject === src && c.srcoutlet === outIdx && c.dstinlet === inIdx)
         );
     }
@@ -680,6 +691,45 @@ test("encapsulate moves plain boxes into a new subpatcher and keeps their cord",
     assert.equal(inner.getnamed("_enc_a").patchcords.outputs[0].dstobject, moved);
 });
 
+test("a cord from a box to itself shows in ls, connections, io, patchlines and cord-shape", () => {
+    const h = createHarness();
+    target(h);
+    const t = h.userPatcher.newdefault(10, 10, "t", "b", "b");
+    t.varname = "tt";
+    h.userPatcher.connect(t, 1, t, 0);
+    const send = (action, params = {}) => h.send({ id: action, session_id: "s1", action, params })[0];
+    const ls = send("get_objects_in_patch");
+    assert.deepEqual(ls.results.lines.map(l => l.patchline), [{ source: ["tt", 1], destination: ["tt", 0] }]);
+    const cn = send("get_object_connections", { varname: "tt" });
+    assert.deepEqual(cn.results.outputs, [{ src_outlet: 1, dst_varname: "tt", dst_inlet: 0 }]);
+    assert.equal(cn.results.inputs.length, 1);
+    const io = send("get_object_io_info", { varname: "tt" });
+    assert.deepEqual(io.results.outlet_connections, { 1: 1 });
+    assert.deepEqual(io.results.inlet_connections, { 0: 1 });
+    const pl = send("get_patchlines");
+    assert.equal(pl.results.length, 1);
+    const one = send("set_cord_shape", { mode: "lineup", src_varname: "tt", outlet_idx: 1, dst_varname: "tt", inlet_idx: 0 });
+    assert.equal(one.results.shaped, 1);
+    const all = send("set_cord_shape", { mode: "lineup" });
+    assert.equal(all.results.shaped, 1);
+});
+
+test("encapsulate keeps a cord from a moved box to itself", () => {
+    const h = createHarness();
+    target(h);
+    const t = h.userPatcher.newdefault(10, 10, "t", "b", "b");
+    t.varname = "tt";
+    t.boxtext = "t b b";
+    h.userPatcher.connect(t, 1, t, 0);
+    const [r] = h.send({
+        id: "en", session_id: "s1", action: "encapsulate",
+        params: { varnames: ["tt"], subpatcher_name: "grp", subpatcher_varname: "grp" },
+    });
+    assert.equal(r.results.success, true);
+    const moved = h.userPatcher.getnamed("grp").subpatcher().getnamed("_enc_tt");
+    assert.deepEqual(moved.patchcords.inputs.map(c => [c.srcobject, c.srcoutlet, c.dstinlet]), [[moved, 1, 0]]);
+});
+
 test("encapsulate refuses a subpatcher with objects inside and changes nothing (F-14)", () => {
     const h = createHarness();
     target(h);
@@ -761,6 +811,28 @@ test("recreate_with_args counts each cord from a box to itself once (F-16)", () 
     assert.equal(r.results.restored_inputs, 1);   // from src
     assert.equal(r.results.restored_outputs, 2);  // the two cords to itself
     assert.equal(r.results.lost_cords, 0);
+});
+
+test("recreate_with_args keeps a cord to another box and one to itself", () => {
+    const h = createHarness();
+    target(h);
+    const src = h.userPatcher.newdefault(10, 10, "button");
+    src.varname = "src";
+    const t = h.userPatcher.newdefault(10, 60, "t", "b", "b");
+    t.varname = "tt";
+    t.boxtext = "t b b";
+    const dst = h.userPatcher.newdefault(10, 120, "print");
+    dst.varname = "dst";
+    h.userPatcher.connect(src, 0, t, 0);
+    h.userPatcher.connect(t, 0, dst, 0);
+    h.userPatcher.connect(t, 1, t, 0);
+    const [r] = h.send({ id: "rc", session_id: "s1", action: "recreate_with_args", params: { varname: "tt", new_args: "b b b" } });
+    assert.equal(r.results.success, true);
+    assert.deepEqual([r.results.restored_inputs, r.results.restored_outputs, r.results.lost_cords], [1, 2, 0]);
+    const now = h.userPatcher.getnamed("tt");
+    const pc = now.patchcords;
+    assert.deepEqual(pc.outputs.map(c => [c.srcoutlet, c.dstobject.varname, c.dstinlet]), [[0, "dst", 0]]);
+    assert.deepEqual(pc.inputs.map(c => [c.srcobject.varname, c.srcoutlet, c.dstinlet]).sort(), [["src", 0, 0], ["tt", 1, 0]]);
 });
 
 test("assign_varnames gives unnamed boxes the labels the listing showed", () => {
