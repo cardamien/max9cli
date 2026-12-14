@@ -261,7 +261,11 @@ func checkSpec(s *Spec, in string) error {
 }
 
 // sbaOp is a box attribute sent outside the batch (box_via "sba").
-type sbaOp struct{ Varname, Attr, Value string }
+type sbaOp struct {
+	Varname string `json:"varname"`
+	Attr    string `json:"attr"`
+	Value   string `json:"value"`
+}
 
 // addOp is the add_object operation that creates o under the scripting name varname.
 func (o SpecObject) addOp(varname string) batchOp {

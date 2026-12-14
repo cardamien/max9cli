@@ -13,7 +13,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const CLIVersion = "0.12.3"
+const CLIVersion = "0.13.0"
 
 // defaultMaxApp is the Max bundle whose version the database should match.
 // MAX9CLI_MAX_APP overrides it.

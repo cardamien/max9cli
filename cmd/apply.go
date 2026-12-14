@@ -55,6 +55,8 @@ type applyReport struct {
 	Foreign   []string  `json:"console_foreign,omitempty"`
 	Saved     string    `json:"saved,omitempty"`
 	ElapsedMS int64     `json:"elapsed_ms"`
+	Ops       []batchOp `json:"operations,omitempty"`     // dry run: the planned batch, in send order
+	BoxAttrs  []sbaOp   `json:"box_attributes,omitempty"` // dry run: box attributes sent after the batch (box_via "sba")
 	lines     []string  // plain-text log
 	start     time.Time
 }
@@ -210,6 +212,7 @@ func runApply(specPath string, save, full, validate, skipBatch, dryRun bool) (*a
 
 	if dryRun {
 		ops, sba := spec.BatchOps()
+		rep.Ops, rep.BoxAttrs = ops, sba
 		for _, o := range ops {
 			b, _ := json.Marshal(o.Params)
 			rep.say("op %s %s", o.Action, b)
@@ -618,6 +621,6 @@ func init() {
 	applyCmd.Flags().Bool("full", false, "also fail on objects and cords in Max that the spec does not list")
 	applyCmd.Flags().Bool("no-validate", false, "skip the offline validator")
 	applyCmd.Flags().Bool("skip-batch", false, "send nothing: re-check the current patch against the spec")
-	applyCmd.Flags().Bool("dry-run", false, "validate and print the batch without contacting Max")
+	applyCmd.Flags().Bool("dry-run", false, "validate and print the batch without contacting Max (--json: operations and box_attributes)")
 	rootCmd.AddCommand(applyCmd)
 }

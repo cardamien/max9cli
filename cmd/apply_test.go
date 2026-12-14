@@ -914,3 +914,83 @@ func TestSpecConcatenatedDocumentsAreRejected(t *testing.T) {
 		t.Fatalf("sent to Max: %v", r.f.calls)
 	}
 }
+
+// EXT-1: a dry run with --json lists the planned batch and box attributes, as the plain output does.
+func dryRunJSON(t *testing.T, r *applyRig, body string, args ...string) (map[string]json.RawMessage, int) {
+	t.Helper()
+	out, code := r.run(append([]string{r.spec(body), "--json"}, args...)...)
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(out), &m); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out)
+	}
+	return m, code
+}
+
+func TestApplyDryRunJSONListsOperations(t *testing.T) {
+	r := newApplyRig(t)
+	body := `{"patcher": "x.maxpat", "objects": [{"name": "Osc", "text": "cycle~ 440", "pos": [10, 20]},
+	 {"name": "P", "text": ["pack", 25.0, 0.0]}], "connections": [["Osc", 0, "P", 0]]}`
+	m, code := dryRunJSON(t, r, body, "--no-validate", "--dry-run")
+	if code != 0 || len(r.f.calls) != 0 {
+		t.Fatalf("exit %d, calls %v", code, r.f.actions())
+	}
+	var ops []batchOp
+	if err := json.Unmarshal(m["operations"], &ops); err != nil {
+		t.Fatalf("operations: %v in %s", err, m["operations"])
+	}
+	spec, _ := ParseSpec([]byte(body))
+	want, _ := spec.BatchOps()
+	got, _ := json.Marshal(ops)
+	wantJSON, _ := json.Marshal(want)
+	if string(got) != string(wantJSON) {
+		t.Fatalf("operations\n got %s\nwant %s", got, wantJSON)
+	}
+	// Order and spelling as sent: preflight, adds in spec order, then cords; 25.0 keeps its spelling.
+	mustContain(t, string(m["operations"]), `"get_avoid_rect_position"`, `"25.0"`, `"connect_objects"`)
+	if _, ok := m["box_attributes"]; ok {
+		t.Errorf("box_attributes present without box_via sba: %s", m["box_attributes"])
+	}
+}
+
+func TestApplyDryRunJSONListsBoxAttributes(t *testing.T) {
+	r := newApplyRig(t)
+	m, code := dryRunJSON(t, r, `{"patcher": "x.maxpat", "box_via": "sba",
+	 "objects": [{"name": "T", "text": "toggle", "box": {"presentation": 1, "presentation_rect": [15, 24, 41, 48]}}]}`,
+		"--no-validate", "--dry-run")
+	if code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	var sba []map[string]string
+	if err := json.Unmarshal(m["box_attributes"], &sba); err != nil {
+		t.Fatalf("box_attributes: %v in %s", err, m["box_attributes"])
+	}
+	if len(sba) != 2 || sba[0]["varname"] != "T" || sba[0]["attr"] != "presentation" || sba[0]["value"] != "1" ||
+		sba[1]["attr"] != "presentation_rect" || sba[1]["value"] != "15 24 41 48" {
+		t.Fatalf("box_attributes = %v", sba)
+	}
+	if strings.Contains(string(m["operations"]), "presentation") {
+		t.Errorf("a box attribute sent with sba is also in the batch: %s", m["operations"])
+	}
+}
+
+func TestApplyJSONWithoutPlanHasNoOperations(t *testing.T) {
+	r := newApplyRig(t)
+	// Exit 3: nothing was planned.
+	m, code := dryRunJSON(t, r, `{"patcher":"x.maxpat"}{"patcher":"y.maxpat"}`, "--no-validate", "--dry-run")
+	if code != 3 {
+		t.Fatalf("exit %d, want 3", code)
+	}
+	for _, k := range []string{"operations", "box_attributes"} {
+		if _, ok := m[k]; ok {
+			t.Errorf("exit 3 report has %s", k)
+		}
+	}
+	// A run that is not a dry run keeps its report as before.
+	r2 := newApplyRig(t)
+	m, _ = dryRunJSON(t, r2, t2Spec)
+	for _, k := range []string{"operations", "box_attributes"} {
+		if _, ok := m[k]; ok {
+			t.Errorf("non-dry run report has %s", k)
+		}
+	}
+}

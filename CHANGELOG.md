@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0] - 2026-12-14
+
+The planned batch in `apply --dry-run --json`; agent 0.12.3 and max9cli.server 0.3.3 (both unchanged). Tested on Max 9.2.1. Only the CLI changed: no Max relaunch is needed.
+
+### Added
+- `apply --dry-run --json` lists the planned batch as `operations`, in send order and in the array form `batch --file` reads, and the box attributes of a `"box_via": "sba"` spec as `box_attributes`. The JSON held only the spec, exit code, request count and time; the plain output already showed both. [`TestApplyDryRunJSONListsOperations`, `TestApplyDryRunJSONListsBoxAttributes`]
+
 ## [0.12.3] - 2026-12-14
 
 Faster box placement in large batches; agent 0.12.3, max9cli.server 0.3.3 (unchanged). Output and box positions are unchanged. Tested on Max 9.2.1. Relaunch Max after installing (the agent changed), then run `sp` again in every session.
