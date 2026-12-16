@@ -67,7 +67,7 @@ Before creating, connecting, or messaging an unfamiliar object, ask the install 
 | `add-io` | `add-io <x> <y> <type> [--comment] [--varname]` | `add-io 50 50 inlet --comment "audio in" --varname in1` (no `inlet~`: an inlet carries signal when a signal is wired to it) |
 | `apply` | `apply <spec.json> [--save]` builds a whole spec in one batch and proves it | section 7 |
 
-- `--varname` on every object you will reference; prefix with the scope inside subpatchers (`v_`, `fx_`): `obj-3` in a subpatcher is not `obj-3` in the parent. Quote varnames with spaces (`co "cycle 440_e5d5" 0 gain 0`).
+- `--varname` on every object you will reference; prefix with the scope inside subpatchers (`v_`, `fx_`): `obj-3` in a subpatcher is not `obj-3` in the parent. Generated varnames have no spaces (`cycle_440_e5d5`); quote a varname you chose with spaces.
 - Name every patcher-type object: a `--varname` and a patcher name as first argument (`gen~ name`, `poly~ voice`, `pfft~ proc 1024`). Arguments for each poly~ voice go after `@args`. `rules/patcher-types.md`.
 - Write `@attr value` in the creation text so the box documents itself (`poly~ synth_voice @voices 4 @steal 1`).
 - An argument that starts with `-` (negative number, `---bus` name) needs `--` right after the subcommand (`sa x _parameter_range -- -70 6`); it disables flag parsing for the rest of the call. `rules/cli-traps.md`.
@@ -79,7 +79,7 @@ Before creating, connecting, or messaging an unfamiliar object, ask the install 
 ## 4. Connections and Messaging
 
 - Signal (`~`) outlets go to signal inlets; convert with `snapshot~` (signal to message) or `sig~` (message to signal). MSP inlets sum automatically: no `+~` to merge signals.
-- Fan-out order from one outlet is unreliable: use `t` (trigger), whose rightmost outlet fires first.
+- Fan-out order from one outlet follows the destinations' positions (right to left), so moving a box changes it: use `t` (trigger), whose rightmost outlet fires first.
 - Check the inlet count before connecting to inlet N (`truth` or `doc --brief`).
 - `msg --inlet N` reaches inlet N through a temporary message box the agent removes again (the message is message-box text: `$1` and commas keep that meaning). In a patch, use `prepend`, not a `message` box with `$1` (quoted literally).
 - UI objects: `setval` (triggers the parameter system), not `msg <var> set`.

@@ -71,10 +71,10 @@ in 1 → unpack ─ pitch → mtof → cycle~ → *~ → out~ 1
 
 ## Key rules
 
-- The voice patcher file must exist before the poly~ object is created; changes made inside poly~ through the CLI are runtime only (poly~ reloads from the file).
+- The voice patcher file must exist before the poly~ object is created; changes made inside poly~ through the CLI are runtime only (poly~ reloads from the file) until you run `max9cli patch save-voice` inside the voice (after `es`).
 - An oscillator in a voice keeps running when the voice is idle: gate it to 0 (velocity gain or envelope), or idle voices add a constant offset.
 - Prefix varnames with `v_` when editing inside a voice to avoid scope collisions.
-- `attr_comment` on in/out objects doesn't persist via CLI — use `saved_object_attributes` in JSON.
+- `attr_comment` on in/out objects persists only after `max9cli patch save-voice`; for a voice with no file, use `saved_object_attributes` in JSON.
 
 ## Source
 

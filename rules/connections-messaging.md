@@ -18,10 +18,10 @@ max9cli co osc 0 num 0        # silent failure or garbage
 
 ### Fan-out ordering is unreliable
 
-When one outlet connects to multiple destinations, execution order is nondeterministic:
+When one outlet connects to multiple destinations, Max sends right to left by the position of the receiving objects, so moving a box changes the order; do not rely on cord order or layout:
 
 ```bash
-# Unreliable: order depends on Max internals
+# Fragile: order follows the destinations' positions
 max9cli co source 0 dest_a 0
 max9cli co source 0 dest_b 0
 

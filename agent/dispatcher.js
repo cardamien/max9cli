@@ -1,8 +1,8 @@
 
 autowatch = 1; // 1
-const AGENT_VERSION = "0.13.1";
+const AGENT_VERSION = "0.13.2";
 // Fingerprint of this file, written by embed_dispatcher.py (sha256 of the file with this value blank, 12 hex).
-const AGENT_CODE_HASH = "b2098a04f3e1";
+const AGENT_CODE_HASH = "67b15909de0a";
 inlets = 1; // Receive network messages here
 outlets = 2; // For status, responses
 
@@ -2318,7 +2318,7 @@ const TEXT_ATTRS = new Set(["_parameter_longname", "_parameter_shortname", "_par
     "annotation", "annotation_name", "text", "texton", "varname", "title", "description", "hint", "label",
     "fontname", "prefix", "suffix", "filename", "jsarguments", "args"]);
 // Attributes whose space-separated string is a list of atoms, not one symbol.
-const LIST_ATTRS = new Set(["_parameter_range", "jsarguments", "args"]);
+const LIST_ATTRS = new Set(["_parameter_range", "_parameter_enum_names", "jsarguments", "args"]);
 const NUMBER_RE = /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/;
 
 // A single numeric string becomes a number only when the attribute holds a number now (or is an unreadable
@@ -2939,7 +2939,8 @@ function get_object_attributes(request_id, var_name) {
         "_parameter_range", "_parameter_initial_enable", "_parameter_initial",
         "_parameter_unitstyle", "_parameter_units", "_parameter_enum",
         "_parameter_mmax", "_parameter_mmin", "_parameter_exponent",
-        "_parameter_steps", "_parameter_speedlim", "_parameter_modmode"
+        "_parameter_steps", "_parameter_speedlim", "_parameter_modmode",
+        "_parameter_invisible", "_parameter_enum_names"
     ];
     if (obj.maxclass && obj.maxclass.indexOf("live.") === 0) {
         for (var i = 0; i < param_attrs.length; i++) {

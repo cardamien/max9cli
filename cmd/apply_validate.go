@@ -45,7 +45,7 @@ var (
 	// _parameter_* names are not in the DB; taken from the valueof keys of saved patches.
 	vParamAttrs = func() map[string]bool {
 		m := map[string]bool{}
-		for _, k := range strings.Fields("annotation_name button_mode defer enum enum_icons exponent info initial initial_enable invisible linknames longname mapping_index mmax mmin modmax modmin modmode order osc_name range shortname speedlim steps type units unitstyle visible_undoable") {
+		for _, k := range strings.Fields("annotation_name button_mode defer enum enum_icons enum_names exponent info initial initial_enable invisible linknames longname mapping_index mmax mmin modmax modmin modmode order osc_name range shortname speedlim steps type units unitstyle visible_undoable") {
 			m["_parameter_"+k] = true
 		}
 		return m

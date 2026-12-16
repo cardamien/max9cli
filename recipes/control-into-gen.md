@@ -11,7 +11,7 @@ Drive a named parameter of a `gen~` (a `Param` in its code) or a `v8` function f
 | `live.dial` | The control (a Live parameter) | `rules/live-params.md` |
 | `prepend rate` | Turns `5.` into `rate 5.` | |
 | `gen~ <name>` | Loads `<name>.gendsp`; `rate 5.` sets `Param rate` | `truth gen~ -q "set a param by message"` |
-| `v8 <file>.js` (alternative) | `rate 5.` calls the function `rate` | write ES2022 (Live's bundled Max runs V8 10) |
+| `v8 <file>.js` (alternative) | `rate 5.` calls the function `rate` | write ES2022 (the Max bundled with Live can be older than yours and run V8 10) |
 
 ## Implementation (apply spec)
 

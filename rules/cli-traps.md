@@ -35,7 +35,7 @@ For these, look the object up first (`truth`, core section 2).
 
 ### sa vs sba
 
-`sa` (set-attr) sets object-level attributes via `setattr`. `sba` (set-boxattr) sets box-level attributes via `setboxattr`. Most objects use `sa`, but `bpatcher` properties require `sba`:
+`sa` (set-attr) sets object-level attributes via `setattr`. `sba` (set-boxattr) sets box-level attributes via `setboxattr`. Most objects use `sa`; `bpatcher` properties are box attributes, so use `sba` (`sa` also passes an attribute that only the box lists to `setboxattr`, so it works there too):
 
 ```bash
 # Object-level (most objects):

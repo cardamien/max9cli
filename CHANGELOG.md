@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-12-16
+
+Max 9.2.2 and two parameter attributes; agent 0.13.2, max9cli.server 0.3.3 (unchanged). Each fix has a test that fails on 0.13.1, named in brackets. Tested on Max 9.2.2. Relaunch Max after installing (the agent changed), then run `sp` again in every session. After updating Max, rebuild the knowledge database with `dbbuild/`.
+
+### Added
+- `rules/live-params.md`: the five Parameter Visibility values and which ones reach Push, `_parameter_enum_names`, and the `live.banks` `dictionary` message of Max 9.2.2.
+
+### Changed
+- The README's database counts are for Max 9.2.2: 5,131 help patches (5,129 in Max 9.2.1); objects, articles, JS classes and Live Object Model classes are unchanged.
+- Corrected rules and recipes: the order in which one outlet reaches several objects, enum items with spaces, `sa` on `bpatcher`, changing a `buffer~`'s channel count, keeping edits made inside `poly~` (`patch save-voice`), saving to another path, and a second `bootstrap` window.
+
+### Fixed
+- `ga` shows `_parameter_invisible` (Parameter Visibility) and `_parameter_enum_names` on `live.*` objects. Max leaves both out of its attribute list, so `ga` left them out. [`ga reads _parameter_invisible and _parameter_enum_names`]
+- `sa <menu> _parameter_enum_names "First Second"` saves two names. It saved one, "First Second". [`sa splits _parameter_enum_names into items, as it does _parameter_range`]
+- `apply` accepts `_parameter_enum_names`; it refused the spec with E-ATTR. Give names with spaces as a JSON list. [`TestApplyAcceptsParameterEnumNames`]
+
 ## [0.13.1] - 2026-12-14
 
 Agent fixes from an audit of the v8 agent; agent 0.13.1, max9cli.server 0.3.3 (unchanged). Each fix has a test in `agent/dispatcher_test.mjs` that fails on 0.13.0, named in brackets. Tested on Max 9.2.1. Relaunch Max after installing (the agent changed), then run `sp` again in every session.

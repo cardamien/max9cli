@@ -39,9 +39,9 @@ Put a control on a Max for Live device face in one step: Live parameter attribut
 ## Key rules
 
 - Layout, colours and the face standard: `rules/ui-faces.md` (device height 169, one full-width panel, theme colours only).
-- `_parameter_range` is a list in the spec; through `sa` it is two space-separated values, and `ac --attr` cannot set it.
+- `_parameter_range` is a list in the spec; through `sa` it is two space-separated values, and `ac --attr` sets it only when the whole pair is quoted (`--attr "_parameter_range=20 20000"`).
 - `live.gain~` has 2 inlets and 5 outlets in stereo, but its ports follow its channel count: give it `"io"` so cords to it are checked before the build.
-- Enum items (`live.menu`, `live.tab`) cannot contain spaces through max9cli.
+- Enum items (`live.menu`, `live.tab`) with spaces need a JSON list in the `apply` spec (`"_parameter_range": ["Whole Tone", "Harmonic Minor"]`); `sa` and `msg` split them at spaces.
 
 ## Tags
 

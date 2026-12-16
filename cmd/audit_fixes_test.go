@@ -196,3 +196,17 @@ func TestListViews(t *testing.T) { // #10
 		t.Errorf("ls --class cycle~ --compact = %q, %v", out, err)
 	}
 }
+
+// Max 9.2.2 saves these two in valueof as parameter_enum_names and parameter_invisible.
+func TestApplyAcceptsParameterEnumNames(t *testing.T) {
+	v := validatorWith(t, objRow("live.tab", "m4l", 1, 3, "[]"))
+	s := &Spec{}
+	if err := json.Unmarshal([]byte(`{"objects":[{"name":"T","text":"live.tab","attrs":{"_parameter_enum_names":["First","Second"],"_parameter_invisible":3}}]}`), s); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range ValidateSpec(s, v, nil) {
+		if f.Code == "E-ATTR" {
+			t.Errorf("refused: %+v", f)
+		}
+	}
+}

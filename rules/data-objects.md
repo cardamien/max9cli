@@ -21,7 +21,7 @@ max9cli buf-send mybuf "fill 0.5"           # fill with constant
 ```
 
 **Key rules:**
-- Channel count is set at creation (`buffer~ name length channels`) — can't change after
+- Channel count is set at creation (`buffer~ name length channels`) and can change after (`setsize <ms> <channels>`, or a `read`/`replace`)
 - Out-of-bounds peek returns nil, non-existent buffer returns 0 (not errors)
 - `buf-send` passes arbitrary messages to the buffer~ object
 

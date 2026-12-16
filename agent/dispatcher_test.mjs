@@ -1433,3 +1433,33 @@ test("a session that went into a subpatcher and up with ep keeps its target", ()
     assert.equal(r.results.success, true);
     assert.equal(r.results.patcher, "TestPatch");
 });
+
+// Max 9.2.2: these are not in getattrnames(), getattr() reads them, and setattr() takes list items one by one.
+function live_box(h, maxclass, varname, attrs) {
+    const b = h.userPatcher.addBox(new FakeBox(h.userPatcher, { maxclass, varname }));
+    const param = { ...attrs };
+    b.getattr = (k) => (k in param ? param[k] : b._attrs[k]);
+    b.setattr = (k, ...v) => { param[k] = v.length === 1 ? v[0] : v; };
+    return param;
+}
+
+test("ga reads _parameter_invisible and _parameter_enum_names", () => {
+    const h = createHarness();
+    target(h);
+    live_box(h, "live.dial", "d", { _parameter_invisible: 3, _parameter_enum_names: null });
+    live_box(h, "live.tab", "t", { _parameter_invisible: 0, _parameter_enum_names: ["First", "Second"] });
+    const d = ask(h, "get_object_attributes", { varname: "d" }).results;
+    assert.equal(d._parameter_invisible, 3);
+    assert.equal("_parameter_enum_names" in d, false, "an unset attribute is left out");
+    const t = ask(h, "get_object_attributes", { varname: "t" }).results;
+    assert.equal(t._parameter_invisible, 0);
+    assert.deepEqual(t._parameter_enum_names, ["First", "Second"]);
+});
+
+test("sa splits _parameter_enum_names into items, as it does _parameter_range", () => {
+    const h = createHarness();
+    target(h);
+    const p = live_box(h, "live.tab", "t", { _parameter_enum_names: null });
+    ask(h, "set_object_attribute", { varname: "t", attr_name: "_parameter_enum_names", attr_value: "First Second" });
+    assert.deepEqual(Array.from(p._parameter_enum_names), ["First", "Second"]);
+});

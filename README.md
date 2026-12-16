@@ -2,7 +2,7 @@
 
 Drive a running Max 9 from the terminal: create, wire, configure and check patches, and look up what the installed Max says about any object. Built for coding agents as much as for people. MIT licensed, macOS only, by cardamien. Not affiliated with Cycling '74 or Ableton.
 
-**Version:** 0.13.1 (agent 0.13.1, max9cli.server 0.3.3) | **Go:** 1.26.1+ | **Requires:** Max 9 on macOS
+**Version:** 0.13.2 (agent 0.13.2, max9cli.server 0.3.3) | **Go:** 1.26.1+ | **Requires:** Max 9 on macOS
 
 Working rules for agents: `RULES.md` (the short core), then the topic file its section 8 names (`rules/`). Changes: `CHANGELOG.md`.
 
@@ -15,7 +15,7 @@ Working rules for agents: `RULES.md` (the short core), then the topic file its s
 max9cli provides 184 commands over the agent's 249 actions (`raw` reaches any of them by name) across two domains:
 
 - **Patch Control** — Create, wire, configure, and query Max objects in a running Max instance via Unix Domain Socket. Full access to every Max JS API class: Maxobj, Patcher, LiveAPI, Buffer, Dict, SnapshotAPI, Wind, Max, File, Folder, SQLite, Task, Global, PolyBuffer, MaxobjListener, ParameterInfoProvider, ParameterListener, MGraphics, Sketch, Image, JitterObject, JitterMatrix, JitterListener, XMLHttpRequest, jsthis.
-- **Knowledge Database** — Offline SQLite queries against the documentation inside your Max.app (built with `dbbuild/`: about 2,150 objects, 5,100 help patches, 145 user guide articles, the v8 JS API's 39 classes and the Live Object Model's 45 classes for Max 9.2.1). Full-text search with BM25 ranking.
+- **Knowledge Database** — Offline SQLite queries against the documentation inside your Max.app (built with `dbbuild/`: about 2,150 objects, 5,100 help patches, 145 user guide articles, the v8 JS API's 39 classes and the Live Object Model's 45 classes for Max 9.2.2). Full-text search with BM25 ranking.
 
 ## Architecture
 
@@ -507,12 +507,12 @@ max9cli session destroy <id>  # Clean up
 
 ## Database
 
-`dbbuild/build_max_db.py` builds the knowledge database (SQLite, schema v9) from the documentation inside your Max.app. Built from Max 9.2.1 (about 33 MB):
+`dbbuild/build_max_db.py` builds the knowledge database (SQLite, schema v9) from the documentation inside your Max.app. Built from Max 9.2.2 (about 33 MB):
 
 | Content | Count |
 |---------|-------|
 | Max objects (refpages) | 2,151 |
-| Help patches | 5,129 |
+| Help patches | 5,131 |
 | User guide articles | 145 |
 | JS API classes (from Max's code editor declarations) | 39, with 493 methods and 208 properties |
 | Live Object Model classes (downloaded from docs.cycling74.com) | 45, with 361 properties and 163 functions |
@@ -536,7 +536,7 @@ PATH=/opt/homebrew/opt/llvm/bin:$PATH external/build.sh test
 python3 agent/embed_dispatcher.py --check
 ```
 
-The smoke test checks every API class with both exit codes and Max console error detection; it runs with Max in the background (215 checks, 215 pass on 2026-12-14, Max 9.2.1). Known untestable in standalone Max: LiveAPI (needs Ableton). Each bug fixed in the 2026-12 reliability pass has a test that fails on the code before the fix.
+The smoke test checks every API class with both exit codes and Max console error detection; it runs with Max in the background (215 checks, 215 pass on 2026-12-16, Max 9.2.2). Known untestable in standalone Max: LiveAPI (needs Ableton). Each bug fixed in the 2026-12 reliability pass has a test that fails on the code before the fix.
 
 ## Limitations
 
